@@ -110,8 +110,10 @@ namespace Npk
 
     //NOTE: assumes the space ranges mutex is held exclusive, and range is
     //dying and drained. Retires `range`.
-    static void DetachLocked(VmSpace& space, VmRange* range)
+    static void DetachLocked(VmRange* range)
     {
+        auto& space = *range->space;
+
         NPK_ASSERT(range->faultRefs.Load(sl::Acquire) == Private::VmRangeDying);
 
         const uintptr_t base = range->base;
@@ -900,7 +902,7 @@ namespace Npk
 
         const uintptr_t base = range->base;
         const size_t length = range->length.Load(sl::Relaxed);
-        DetachLocked(space, range);
+        DetachLocked(range);
         ReleaseSxMutexExclusive(&space.rangesMutex);
 
         if (freeAddresses)
