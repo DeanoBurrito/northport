@@ -22,8 +22,6 @@ namespace Npk::Private
         }
     }
 
-    static bool fillZeroingKept = true;
-
     void ZeroPageFrom(PageInfo* page, size_t from)
     {
         const auto prevIpl = EnsureIpl(Ipl::Dpc);
@@ -196,8 +194,7 @@ namespace Npk::Private
                     continue;
 
                 const uint64_t at = (base + start + i) << PfnShift();
-                if (extent.bounded && fillZeroingKept
-                    && at >= extent.initializedSize)
+                if (extent.bounded && at >= extent.initializedSize)
                 {
                     PageSetFlag(got[i], PageVmFlag::Filled);
                     span[start + i] = nullptr;
@@ -221,8 +218,7 @@ namespace Npk::Private
 
             //the initialized size can split a page, so we zero the part of
             //that page that is beyond the source's initialized size.
-            for (size_t i = 0; i < claimed && !shortage && extent.bounded
-                && fillZeroingKept; i++)
+            for (size_t i = 0; i < claimed && !shortage && extent.bounded; i++)
             {
                 if (got[i] == nullptr || span[start + i] == nullptr
                     || !PageHasFlag(got[i], PageVmFlag::Filled))
@@ -345,7 +341,7 @@ namespace Npk::Private
 
     void LiveListUnlink(SystemDomain& dom, PageInfo* page)
     {
-        NPK_ASSERT(page->liveList != 0);
+        NPK_ASSERT(IsOnLiveList(page->liveList));
 
         auto& head = GetLiveListHead(dom, IdToLiveList(page->liveList));
         NPK_ASSERT(head.length > 0);
@@ -354,6 +350,35 @@ namespace Npk::Private
         NPK_ASSERT(success);
         page->liveList = 0;
         head.length--;
+    }
+
+    void IsolateFromLiveList(SystemDomain& dom, PageInfo* page)
+    {
+        LiveListUnlink(dom, page);
+        page->liveList = LiveListIsolated;
+    }
+
+    bool ReturnToLiveList(SystemDomain& dom, LiveList which, PageInfo* page)
+    {
+        if (page->liveList == LiveListDoomed)
+        {
+            page->liveList = 0;
+            dom.liveLists.stats.Add(TrimStat::Doomed, 1);
+
+            return false;
+        }
+
+        NPK_ASSERT(page->liveList == LiveListIsolated);
+        page->liveList = 0;
+        LiveListLink(dom, which, page);
+
+        return true;
+    }
+
+    void ForgetLiveList(PageInfo* page)
+    {
+        NPK_ASSERT(page->liveList == LiveListIsolated);
+        page->liveList = 0;
     }
 
     bool AmapTryRefBook(Book* book)
@@ -424,7 +449,7 @@ namespace Npk::Private
             NPK_WAIT_LOCATION);
         NPK_ASSERT(result == NpkStatus::Success);
 
-        const bool listed = LiveListIsListed(page->liveList);
+        const bool listed = IsOnLiveList(page->liveList);
         if (listed)
         {
             LiveListUnlink(dom, page);
@@ -448,7 +473,7 @@ namespace Npk::Private
         NPK_ASSERT(result == NpkStatus::Success);
 
         bool shouldFree = true;
-        if (LiveListIsListed(page->liveList))
+        if (IsOnLiveList(page->liveList))
         {
             LiveListUnlink(dom, page);
             dom.liveLists.stats.Add(TrimStat::Untracked, 1);

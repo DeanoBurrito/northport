@@ -7,8 +7,6 @@ namespace Npk::Private
     constexpr size_t DropRetries = 500;
     constexpr sl::TimeCount DropPause = 2_ms;
 
-    static bool truncateUnmapKept = true;
-
     static void PublishExtent(VmSource& src, uint64_t size,
         uint64_t initialized, bool bounded)
     {
@@ -198,8 +196,7 @@ namespace Npk::Private
         if (first > static_cast<size_t>(-1))
             return NpkStatus::Success;
 
-        if (truncateUnmapKept)
-            UnmapPastEnd(src, static_cast<size_t>(first));
+        UnmapPastEnd(src, static_cast<size_t>(first));
 
         const auto dropped = DropPastEnd(src, static_cast<size_t>(first));
         ZeroResidentFrom(src, size);

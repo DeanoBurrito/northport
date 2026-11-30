@@ -39,6 +39,10 @@ namespace Npk::Private
     constexpr HeapTag TrieNodeTag = NPK_MAKE_HEAP_TAG("Trie");
     constexpr HeapTag AmapTag = NPK_MAKE_HEAP_TAG("Amap");
 
+    constexpr uint8_t LiveListIsolated = 0xFD; //trimmer owns + not on a list
+    constexpr uint8_t LiveListDoomed = 0xFE; //isolated + someone wants it freed
+    static_assert((size_t)LiveList::Count < LiveListIsolated);
+
     constexpr size_t MaxSourceClusterPages = BookFillLimit;
 
     constexpr size_t MaxClusterPages = 16;
@@ -1090,6 +1094,23 @@ namespace Npk::Private
         return static_cast<uint8_t>((size_t)list + 1);
     }
 
+    SL_ALWAYS_INLINE
+    bool IsOnLiveList(uint8_t id)
+    {
+        return id != 0 && id <= (uint8_t)LiveList::Count;
+    }
+
+    //NOTE: assumes `dom.liveLists.lock` is held.
+    void IsolateFromLiveList(SystemDomain& dom, PageInfo* page);
+
+    //NOTE: assumes `dom.liveLists.lock` is held. Places the page on `which`
+    //unless it's been doomed. Returns success of placing on list.
+    bool ReturnToLiveList(SystemDomain& dom, LiveList which, PageInfo* page);
+
+    //NOTE: assumes `dom.liveLists.lock` is held, called on isolated and
+    //non-doomed pages held by the trimmer.
+    void ForgetLiveList(PageInfo* page);
+
     NpkStatus CreateAmap(Amap** map);
 
     /* Attempts to acquire a refernce to an amap that embeds `book`. Called in
@@ -1101,11 +1122,6 @@ namespace Npk::Private
     /* Drops a reference obtained via `AmapTryRefBook()`.
      */
     void AmapUnrefBook(Book* book);
-
-    /* Used for `BookPageSink` for a page a removal took from it's owner:
-     * page is freed or doomed.
-     */
-    void ReleaseRemovedPage(PageInfo* page, void* arg);
 
     VmSource* AnonSourceAttach(size_t size);
     VmSource* NamedSourceAttach(NsObject& obj);
@@ -1131,6 +1147,8 @@ namespace Npk::Private
      * required.
      */
     bool UntrackIfListed(PageInfo* page);
+
+    void ReleaseRemovedPage(PageInfo* page, void* arg);
 
     /* Empties the book and retires it, `freeNow` is the retire callback.
      * No ranges may be attached to `src`.

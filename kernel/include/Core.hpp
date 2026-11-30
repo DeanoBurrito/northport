@@ -840,6 +840,119 @@ namespace Npk
 
     struct VmSpace;
 
+    /* Per-domain stat items for the trimmer. Notable comparisons:
+     * - `Promotions` vs `Demotions`: the ratio between the two tells us churn,
+     *   a value closer to 1 means the trimmer is picking pages that are used
+     *   again shortly. Means limited reclamation for a lot of effort.
+     * - `Skipped` vs `Passes`: the ratio here tells us contention on object
+     *   locks.
+     * - `Shootdowns` vs `Demotions`: the ratio describes how effective map
+     *   batching is, lower is better.
+     * - `Aged` vs `SecondChances`: describes the rate pages are being accessed.
+     */
+    enum class TrimStat
+    {
+        /* Number of scans (passes) run.
+         */
+        Passes,
+
+        /* Lifetime total count of pages made available for trimming. The
+         * difference between this and `Untracked` gives the approximate live
+         * value.
+         */
+        Tracked,
+
+        /* Lifetime total count of pages removed from tracking lists.
+         */
+        Untracked,
+
+        /* Count of pages removed from their owner while the trimmer held them.
+         * These pages are defer-freed by the trimmer instead of the remover.
+         */
+        Doomed,
+
+        /* Count of pages moved from an active list to a standby-class list
+         * (the page stayed resident but was unmapped).
+         */
+        Demotions,
+
+        /* Count of pages moved from a standby-class list to an active list
+         * because they were mapped again. Dirty pages parked on an active list
+         * for having nowhere to be written are not counted.
+         */
+        Promotions,
+
+        /* Count of pages moved to a younger active list due to being accessed.
+         */
+        SecondChances,
+
+        /* Count of pages returned to their list because the trimmer failed a
+         * try-lock on the owner.
+         */
+        SkippedBusy,
+
+        /* Count of pages returned to their list because they have no owner.
+         * These pages are stuck permanently on a list until an owner claims
+         * them.
+         */
+        SkippedNoOwner,
+
+        /* Count of pages skipped during isolation because their refcount is 0.
+         */
+        SkippedDying,
+
+        /* Count of writeback operations (not pages!) issued through a pager or
+         * swap store.
+         */
+        Writebacks,
+
+        /* Similar to `Writebacks` but in pages, can be used to determine
+         * an average effective cluster size.
+         */
+        WritebackPages,
+
+        /* Count of pages whose writeback failed.
+         */
+        WritebackFailures,
+
+        /* Count of pages that were dirtied while being written back.
+         * Different to a failure in that the writeback completed successfully,
+         * the data written is just outdated.
+         */
+        WritebackRevoked,
+
+        /* Pages returned to the page allocator.
+         */
+        Reclaimed,
+
+        /* Map updates completed synchronously, implies blocking on an
+         * expedited epoch across the domain.
+         */
+        Shootdowns,
+
+        /* Count of passes made without sleeping first: the trimmer moved on a
+         * pass due to memory pressure.
+         */
+        PressurePasses,
+
+        /* Count of passes a pool drained its caches and made free pages
+         * available.
+         */
+        PoolDrains,
+
+        /* Count of pages a pool returned from its caches to the page allocator.
+         */
+        PoolPagesReclaimed,
+
+        /* Count of pages moved to an older generation by a trimmer pass.
+         */
+        Aged,
+
+        Count
+    };
+
+    using TrimStats = sl::Stats<TrimStat, (size_t)TrimStat::Count>;
+
     enum class LiveList
     {
         Probation,
