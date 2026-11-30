@@ -103,11 +103,11 @@ namespace Npk
         IplWord ipl;
         HwExceptionFlags exceptFlags;
     };
-    static_assert(offsetof(CoreLocalHeader, userExitStack) == 24);
-    static_assert(offsetof(CoreLocalHeader, ExceptRecoveryPc) == 32);
-    static_assert(offsetof(CoreLocalHeader, exceptRecoveryStack) == 40);
-    static_assert(offsetof(CoreLocalHeader, ipl) == 48);
-    static_assert(offsetof(CoreLocalHeader, exceptFlags) == 56);
+    SL_ASSERT_OFFSET(CoreLocalHeader, userExitStack, 24);
+    SL_ASSERT_OFFSET(CoreLocalHeader, ExceptRecoveryPc, 32);
+    SL_ASSERT_OFFSET(CoreLocalHeader, exceptRecoveryStack, 40);
+    SL_ASSERT_OFFSET(CoreLocalHeader, ipl, 48);
+    SL_ASSERT_OFFSET(CoreLocalHeader, exceptFlags, 56);
 
     SL_ALWAYS_INLINE
     CpuId MyCoreId()
@@ -116,7 +116,7 @@ namespace Npk
         asm("mov %%gs:0, %0" : "=r"(id));
         return id;
     }
-    static_assert(offsetof(CoreLocalHeader, swId) == 0);
+    SL_ASSERT_OFFSET(CoreLocalHeader, swId, 0);
 
     SL_ALWAYS_INLINE
     uintptr_t MyCpuLocals()
@@ -125,7 +125,7 @@ namespace Npk
         asm("mov %%gs:8, %0" : "=r"(addr));
         return addr;
     }
-    static_assert(offsetof(CoreLocalHeader, selfAddr) == 8);
+    SL_ASSERT_OFFSET(CoreLocalHeader, selfAddr, 8);
 
     SL_ALWAYS_INLINE
     IplWord HwGetIplWord()
@@ -135,7 +135,7 @@ namespace Npk
 
         return word;
     }
-    static_assert(offsetof(CoreLocalHeader, ipl) == 48);
+    SL_ASSERT_OFFSET(CoreLocalHeader, ipl, 48);
 
     SL_ALWAYS_INLINE
     bool HwInExceptionJacket()
@@ -145,21 +145,28 @@ namespace Npk
 
         return flags != 0;
     }
-    static_assert(offsetof(CoreLocalHeader, exceptFlags) == 56);
+    SL_ASSERT_OFFSET(CoreLocalHeader, exceptFlags, 56);
 
     SL_ALWAYS_INLINE
     void HwSetIpl(Ipl level)
     {
         asm volatile("movb %0, %%gs:48" :: "ri"(static_cast<uint8_t>(level)));
     }
-    static_assert(offsetof(CoreLocalHeader, ipl) == 48);
+    SL_ASSERT_OFFSET(CoreLocalHeader, ipl, 48);
 
     SL_ALWAYS_INLINE
     void HwSetPending(IplWord word)
     {
         asm volatile("orl %0, %%gs:48" :: "ri"(word) : "memory");
     }
-    static_assert(offsetof(CoreLocalHeader, ipl) == 48);
+    SL_ASSERT_OFFSET(CoreLocalHeader, ipl, 48);
+
+    SL_ALWAYS_INLINE
+    void HwClearPending(IplWord word)
+    {
+        asm volatile("andl %0, %%gs:48" :: "ri"(~word) : "memory");
+    }
+    SL_ASSERT_OFFSET(CoreLocalHeader, ipl, 48);
 
     SL_ALWAYS_INLINE
     bool HwCompareExchangeIplWord(IplWord& expected, IplWord desired)
@@ -172,7 +179,7 @@ namespace Npk
 
         return success;
     }
-    static_assert(offsetof(CoreLocalHeader, ipl) == 48);
+    SL_ASSERT_OFFSET(CoreLocalHeader, ipl, 48);
 
     SL_ALWAYS_INLINE
     ThreadContext* GetCurrentThread()
@@ -181,14 +188,14 @@ namespace Npk
         asm("mov %%gs:16, %0" : "=r"(ptr));
         return ptr;
     }
-    static_assert(offsetof(CoreLocalHeader, currThread) == 16);
+    SL_ASSERT_OFFSET(CoreLocalHeader, currThread, 16);
 
     SL_ALWAYS_INLINE
     void SetCurrentThread(ThreadContext* thread)
     {
         asm("mov %0, %%gs:16" :: "r"(thread));
     }
-    static_assert(offsetof(CoreLocalHeader, currThread) == 16);
+    SL_ASSERT_OFFSET(CoreLocalHeader, currThread, 16);
 
     SL_ALWAYS_INLINE
     void WaitForIntr()

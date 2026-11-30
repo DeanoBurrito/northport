@@ -269,10 +269,10 @@ namespace Npk
         uint64_t hwId;
         sl::Atomic<WakeStage> stage;
     };
-    static_assert(offsetof(WakeEntry, hwData) == 0);
-    static_assert(offsetof(WakeEntry, entry) == 8);
-    static_assert(offsetof(WakeEntry, stackBase) == 8 + sizeof(uintptr_t));
-    static_assert(offsetof(WakeEntry, stackLen) == 8 + 2 * sizeof(uintptr_t));
+    SL_ASSERT_OFFSET(WakeEntry, hwData, 0);
+    SL_ASSERT_OFFSET(WakeEntry, entry, 8);
+    SL_ASSERT_OFFSET(WakeEntry, stackBase, 8 + sizeof(uintptr_t));
+    SL_ASSERT_OFFSET(WakeEntry, stackLen, 8 + 2 * sizeof(uintptr_t));
 
     /* Top level structure for waking cpus. Note the asserts below it, they
      * guard the offsets of fields in this structure that are accessed from
@@ -291,13 +291,13 @@ namespace Npk
 
         WakeEntry entries[];
     };
-    static_assert(offsetof(WakeTable, nextCpuId) == 0);
-    static_assert(offsetof(WakeTable, entryCount) == 4);
-    static_assert(offsetof(WakeTable, lateCpus) == 8);
-    static_assert(offsetof(WakeTable, hwFlags) == 12);
-    static_assert(offsetof(WakeTable, hwData) == 16);
-    static_assert(offsetof(WakeTable, entryStride) == 24);
-    static_assert(offsetof(WakeTable, entries) == 32);
+    SL_ASSERT_OFFSET(WakeTable, nextCpuId, 0);
+    SL_ASSERT_OFFSET(WakeTable, entryCount, 4);
+    SL_ASSERT_OFFSET(WakeTable, lateCpus, 8);
+    SL_ASSERT_OFFSET(WakeTable, hwFlags, 12);
+    SL_ASSERT_OFFSET(WakeTable, hwData, 16);
+    SL_ASSERT_OFFSET(WakeTable, entryStride, 24);
+    SL_ASSERT_OFFSET(WakeTable, entries, 32);
 
     /* Forward declaration, see Core.hpp for the full description.
      */

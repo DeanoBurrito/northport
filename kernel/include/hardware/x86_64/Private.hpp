@@ -47,9 +47,9 @@ namespace Npk
             uint64_t ss;
         } iret;
     };
-    static_assert(offsetof(TrapFrame, jacketStack) == 8);
-    static_assert(offsetof(TrapFrame, jacketPc) == 16);
-    static_assert(offsetof(TrapFrame, r15) == 32);
+    SL_ASSERT_OFFSET(TrapFrame, jacketStack, 8);
+    SL_ASSERT_OFFSET(TrapFrame, jacketPc, 16);
+    SL_ASSERT_OFFSET(TrapFrame, r15, 32);
 
     struct SwitchFrame
     {
