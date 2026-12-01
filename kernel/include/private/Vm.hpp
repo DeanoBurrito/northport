@@ -32,6 +32,49 @@ namespace Npk::Private
     constexpr size_t CellInlineSharers = 2;
     constexpr size_t CellBlockSharers = 6;
 
+    /* Node entry of a book's trie structure, format as follows:
+     * - bit 0: lock bit
+     * - bit 1: reserved (intended to be used as a waiters bit)
+     * - bits 2-3: entry type, indicates what the address bits refer to.
+     * - bits 4+: address of the target, indicated by the type.
+     */
+    using BookEntry = uintptr_t;
+
+    constexpr BookEntry BookEntryLocked = 1 << 0;
+    constexpr BookEntry BookEntryWaiters = 1 << 1;
+    constexpr size_t BookEntryTypeShift = 2;
+    constexpr BookEntry BookEntryTypeMask = 0b11 << BookEntryTypeShift;
+    constexpr size_t BookEntryAddrShift = 4;
+    constexpr BookEntry BookEntryAddrMask = ~static_cast<BookEntry>(0b1111);
+
+    using SwapHandle = uint32_t;
+
+    constexpr size_t GetSwapHandleLimit(size_t bits)
+    {
+        constexpr size_t MaxBits = sizeof(SwapHandle) * 8;
+
+        size_t accum = 1;
+        if (bits - BookEntryAddrShift >= MaxBits)
+            accum = (accum << MaxBits) - 1;
+        else
+            accum = (accum << (bits - BookEntryAddrShift)) - 1;
+
+        return accum;
+    }
+
+    constexpr auto SwapHandleLimit = GetSwapHandleLimit(sizeof(BookEntry) * 8);
+    constexpr auto SwapHandleStoreBits = 7;
+    constexpr auto SwapHandleLocBits = 24;
+    constexpr size_t SwapHandleRunLimit = 16;
+    constexpr size_t SwapLocationStoreLimit = 1 << SwapHandleStoreBits;
+    constexpr size_t SwapLocationSegmentLimit = 1 << SwapHandleLocBits;
+    constexpr size_t SwapLocationIndexLimit = 1 << SwapHandleLocBits;
+    constexpr SwapHandle NoSwapHandle = 0;
+
+    //+1 to include a "no location" value.
+    static_assert(SwapHandleStoreBits + SwapHandleLocBits + 1 <=
+        sizeof(SwapHandle) * 8);
+
     //set in `VmRange::faultRefs` once a detach owns the range.
     constexpr uint32_t VmRangeDying = 1u << 31;
 
@@ -517,22 +560,6 @@ namespace Npk::Private
         }
     };
 
-    /* Node entry of a book's trie structure, format as follows:
-     * - bit 0: lock bit
-     * - bit 1: reserved (intended to be used as a waiters bit)
-     * - bits 2-3: entry type, indicates what the address bits refer to.
-     * - bits 4+: address of the target, indicated by the type.
-     */
-    using BookEntry = uintptr_t;
-
-    constexpr BookEntry BookEntryLocked = 1 << 0;
-    constexpr BookEntry BookEntryWaiters = 1 << 1;
-    constexpr size_t BookEntryTypeShift = 2;
-    constexpr BookEntry BookEntryTypeMask = 0b11 << BookEntryTypeShift;
-    constexpr size_t BookEntryAddrShift = 4;
-    constexpr BookEntry BookEntryAddrMask =
-        ~static_cast<BookEntry>(0b1111);
-
     /* What the address bits of a leaf book entry point to:
      * aka how do we get a page to map from this thing.
      */
@@ -690,6 +717,28 @@ namespace Npk::Private
 
     //puts a page `BookUntrack` took back on its live list.
     using BookRetrack = void (*)(PageInfo* page);
+
+    enum class SwapHandleState : uint8_t
+    {
+        Free,
+        Writing, //writing in progress
+        Resident, //bytes in memory, clean status
+        Backed, //bytes not in memory
+    };
+
+    struct SwapLocation
+    {
+        uint32_t store;
+        uint32_t segment;
+        uint32_t index;
+    };
+
+    struct SwapHandleSlot
+    {
+        sl::Atomic<size_t> state;
+        sl::Atomic<uint32_t> where;
+        sl::Atomic<uint32_t> index;
+    };
 
     enum class TrimPressure
     {
@@ -1075,6 +1124,54 @@ namespace Npk::Private
      * `span`. Caller must hold the book's mutex in either mode.
      */
     bool BookOverlapped(BookSpan span, const BookToRangeLink* except);
+
+    void InitSwapHandles();
+
+    /* Attempts to allocate a run of `count` handles. The returned handles are
+     * in a `Writing` state with no location associated. The `count` is at most
+     * `SwapHandleRunLimit`, and this function must be called at passive IPL.
+     */
+    NpkStatus AllocSwapHandles(SwapHandle& first, size_t count);
+
+    /* Frees a handle and clears its binding. Note this is limited to the handle
+     * side of things only, this doesn't interact with what the handle
+     * referenced (the swap location and data in the swap store itself).
+     * Must be called at passive IPL with the store's lock held.
+     */
+    void FreeSwapHandle(SwapHandle handle);
+
+    /* Attempts to change `handle` from one state to another (`from` -> `to`).
+     * If the generation changes during the transition, it retries. Other
+     * changes are reported as failure. Note that neither state may be `Free`.
+     * Can be called at DPC IPL and below, including inside of rcu sections.
+     * Requires no owner store locks.
+     */
+    bool TransitionSwapHandle(SwapHandle handle, SwapHandleState from,
+        SwapHandleState to);
+
+    /* Returns a snapshot of `handle`'s state, and optionally its generation
+     * if `generation` is non-null.
+     */
+    SwapHandleState SnapshotHandleState(size_t* generation, SwapHandle handle);
+
+    /* Attempts to return (via `store`) the store currently containing `handle`.
+     * Performed locklessly, so the value here is best effort and should be
+     * re-checked under the store's lock.
+     */
+    bool TryGetSwapLocationHint(uint32_t& store, SwapHandle handle);
+
+    /* Returns the location and generation currently bound to `handle`.
+     * Caller must hold the lock of the store indicated by `store`, and the
+     * location must be within `store`.
+     * Returns if handle was valid and points into `store`.
+     */
+    bool TryGetSwapLocation(SwapLocation& out, size_t& generation,
+        SwapHandle handle, uint32_t store);
+
+    /* Binds `handle` to `where`, caller must hold the store lock for `where`.
+     * The location's generation is bumped and its state untouched.
+     */
+    void BindSwapLocation(SwapHandle handle, const SwapLocation& where);
 
     LiveListHead& GetLiveListHead(SystemDomain& dom, LiveList which);
     //NOTE: assumes `dom.liveLists.lock` is held

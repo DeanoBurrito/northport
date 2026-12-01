@@ -56,6 +56,7 @@ KERNEL_CXX_SRCS += \
 	vm/Pool.cpp \
 	vm/SourceSize.cpp \
 	vm/Space.cpp \
+	vm/SwapHandles.cpp \
 	vm/SwapMemory.cpp \
 	vm/Transfer.cpp \
 	vm/Util.cpp \

@@ -847,6 +847,8 @@ R"(                                             888                      )"
             "high=%zu", LogLevel::Info, myDomId, totalPages, minCount,
             lowCount, highCount);
 
+        Private::InitSwapHandles();
+
         //TODO: init trimmer thread here
         if (memswapPages != 0)
         {
