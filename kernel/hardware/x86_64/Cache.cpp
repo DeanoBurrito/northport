@@ -107,6 +107,11 @@ namespace Npk
         }
     }
 
+    HwICacheCoherency HwGetICacheCoherency()
+    {
+        return HwICacheCoherency::Coherent;
+    }
+
     size_t HwGetCacheLineSize()
     {
         return 64; //sometimes I love this architecture.

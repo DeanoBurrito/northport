@@ -1337,6 +1337,15 @@ namespace Npk
      */
     NpkStatus SendMail(CpuId who, SmpMail* mail);
 
+    /* Ensures instruction caches are synchronized on all cpus in the current
+     * domain, for address ranges between `base` and `base + length`.
+     * If a non success code is returned caches cannot be assumed in-sync,
+     * so the caller must handle that.
+     *
+     * Must be called at passive IPL.
+     */
+    NpkStatus SyncInstructionCaches(uintptr_t base, size_t length);
+
     /* Attempts to freeze all other cpus in the system. Upon success it will
      * returns the number of frozen cpus +1 (read: total number of cpus in the
      * system, since current cpu isn't counted as being frozen). Once frozen,

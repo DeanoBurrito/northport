@@ -1,10 +1,19 @@
 #include <private/Core.hpp>
 #include <Debugger.hpp>
+#include <Vm.hpp>
+#include <lib/PlacementNew.hpp>
 
 namespace Npk
 {
     constexpr sl::TimeCount FreezePingTime = 10_ms;
     constexpr CpuId FreezeTargetAll = static_cast<CpuId>(-1);
+    constexpr auto SmpHeapTag = NPK_MAKE_HEAP_TAG("Smp ");
+
+    struct ICacheSyncOp
+    {
+        sl::Atomic<size_t> pending;
+        bool invalidate;
+    };
 
     static sl::Atomic<CpuId> freezeControl = 0;
     static sl::Atomic<CpuId> freezeCmdControl = 0;
@@ -56,6 +65,16 @@ namespace Npk
     {
         //TODO: multi-domain support
         return MySystemDomain().smpControls.Size();
+    }
+
+    static void ICacheSyncMail(void* arg)
+    {
+        auto& sync = *static_cast<ICacheSyncOp*>(arg);
+
+        if (sync.invalidate)
+            HwFlushCacheAll(HwCacheOp::Invalidate, HwCacheType::ICache);
+
+        sync.pending.FetchSub(1, sl::Release);
     }
 
     void DispatchIpi()
@@ -110,6 +129,73 @@ namespace Npk
 
         control->mail.Push(mail);
         HwSendIpi(who);
+
+        return NpkStatus::Success;
+    }
+
+    NpkStatus SyncInstructionCaches(uintptr_t base, size_t length)
+    {
+        if (length == 0)
+            length = 1;
+
+        const auto& dom = MySystemDomain();
+        const size_t others = dom.smpControls.Size() - 1;
+
+        const auto mode = HwGetICacheCoherency();
+        if (mode == HwICacheCoherency::Coherent)
+            return NpkStatus::Success;
+
+        HwFlushCache(base, length, HwCacheOp::Clean, HwCacheType::DCache);
+        if (mode == HwICacheCoherency::Broadcast)
+        {
+            HwFlushCache(base, length, HwCacheOp::Invalidate,
+                HwCacheType::ICache);
+        }
+
+        if (others == 0)
+            return NpkStatus::Success;
+
+        const size_t mailSize = others * sizeof(SmpMail);
+        void* mailPtr = PoolAllocWired(mailSize, SmpHeapTag);
+        if (mailPtr == nullptr)
+            return NpkStatus::Shortage;
+        auto mails = static_cast<SmpMail*>(mailPtr);
+
+        ICacheSyncOp sync {};
+        sync.invalidate = (mode == HwICacheCoherency::PerCpu);
+        sync.pending.Store(others, sl::Relaxed);
+
+        const auto prevIpl = EnsureIpl(Ipl::Dpc);
+
+        const CpuId self = MyCoreId();
+        if (mode == HwICacheCoherency::PerCpu)
+            HwFlushCacheAll(HwCacheOp::Invalidate, HwCacheType::ICache);
+
+        size_t sent = 0;
+        size_t failedSends = 0;
+        for (size_t i = 0; i < dom.smpControls.Size(); i++)
+        {
+            const CpuId who = dom.smpBase + i;
+            if (who == self)
+                continue;
+
+            auto* mail = new(&mails[sent++]) SmpMail {};
+            ResetMail(mail, ICacheSyncMail, &sync, {});
+
+            if (SendMail(who, mail) != NpkStatus::Success)
+            {
+                sync.pending.FetchSub(1, sl::Relaxed);
+                failedSends++;
+            }
+        }
+        RestoreIpl(prevIpl);
+
+        while (sync.pending.Load(sl::Acquire) != 0)
+            sl::HintSpinloop();
+        PoolFreeWired(mails, mailSize, SmpHeapTag);
+
+        if (failedSends != 0)
+            return NpkStatus::InternalError;
 
         return NpkStatus::Success;
     }

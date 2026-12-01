@@ -469,6 +469,26 @@ namespace Npk
 
     using HwCacheTypes = sl::Flags<HwCacheType>;
 
+    /* Determines what the current system needs to do in order for code written
+     * on one cpu to become visible on another.
+     */
+    enum class HwICacheCoherency
+    {
+        /* I-Caches are always coherent, nothing needs to be done by the caller.
+         */
+        Coherent,
+
+        /* Writer needs to clean its local d-cache then invalidate its i-cache.
+         * Remote cpus may need a synchronization event, such as an interrupt
+         * entry.
+         */
+        Broadcast,
+
+        /* Like `Broadcast` but i-cache must be invalidate by each cpu.
+         */
+        PerCpu,
+    };
+
     enum class HwRegType
     {
         Common = 0,
@@ -1277,6 +1297,11 @@ namespace Npk
      * associated addresses.
      */
     void HwFlushCacheAll(HwCacheOps ops, HwCacheTypes types);
+
+    /* Gets the instruction cache coherency level for the current system, fixed
+     * for the life of a boot.
+     */
+    HwICacheCoherency HwGetICacheCoherency();
 
     /* Returns the largest cache line in bytes of any cpu core usable by the
      * current kernel.
