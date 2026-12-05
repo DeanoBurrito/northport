@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Compiler.hpp"
 #include "CppUtils.hpp"
 #include "Span.hpp"
 
@@ -570,9 +571,47 @@ namespace sl
         }
     };
 
+    template<typename Backing, typename Index, bool = SL_IS_EMPTY(Backing)>
+    struct IndexListState
+    {
+        Backing store;
+        Index head;
+        Index tail;
+
+        constexpr IndexListState()
+            : store(), head(Backing::Null), tail(Backing::Null)
+        {}
+
+        const Backing& Store() const
+        {
+            return store;
+        }
+
+        Backing& Store()
+        {
+            return store;
+        }
+    };
+
+    template<typename Backing, typename Index>
+    struct IndexListState<Backing, Index, true>
+    {
+        Index head;
+        Index tail;
+
+        constexpr IndexListState()
+            : head(Backing::Null), tail(Backing::Null)
+        {}
+
+        static Backing Store()
+        {
+            return Backing();
+        }
+    };
+
     template<typename T, typename Index, auto Hook,
         typename Backing = IndexSpanStorage<T, Index>>
-    class IndexFwdList : private Backing
+    class IndexFwdList : private IndexListState<Backing, Index>
     {
     private:
         static_assert(IsSame<typename Backing::Index, Index>,
@@ -581,13 +620,10 @@ namespace sl
             IndexFwdListHook<Index, Backing::Null> T::*>,
             "An index list's hook must carry its storage's end marker.");
 
-        Index head;
-        Index tail;
-
-        const Backing& Store() const
-        {
-            return *this;
-        }
+        using State = IndexListState<Backing, Index>;
+        using State::head;
+        using State::tail;
+        using State::Store;
 
     public:
         static constexpr Index Null = Backing::Null;
@@ -647,7 +683,7 @@ namespace sl
         };
 
         constexpr IndexFwdList()
-            : Backing(), head(Null), tail(Null)
+            : State()
         {}
 
         IndexFwdList(const IndexFwdList&) = delete;
@@ -658,7 +694,7 @@ namespace sl
         [[nodiscard]]
         bool Reset(sl::Span<T> storage)
         {
-            if (!Backing::Adopt(storage))
+            if (!Store().Adopt(storage))
                 return false;
 
             head = Null;
@@ -864,20 +900,17 @@ namespace sl
 
     template<typename T, typename Index, auto Hook,
         typename Backing = IndexSpanStorage<T, Index>>
-    class IndexList : private Backing
+    class IndexList : private IndexListState<Backing, Index>
     {
     private:
         static_assert(IsSame<typename Backing::Index, Index>);
         static_assert(IsSame<decltype(Hook),
             IndexListHook<Index, Backing::Null> T::*>);
 
-        Index head;
-        Index tail;
-
-        const Backing& Store() const
-        {
-            return *this;
-        }
+        using State = IndexListState<Backing, Index>;
+        using State::head;
+        using State::tail;
+        using State::Store;
 
         bool LinkedAt(Index index, const T* value) const
         {
@@ -950,7 +983,7 @@ namespace sl
         };
 
         constexpr IndexList()
-            : Backing(), head(Null), tail(Null)
+            : State()
         {}
 
         IndexList(const IndexList&) = delete;
@@ -961,7 +994,7 @@ namespace sl
         [[nodiscard]]
         bool Reset(sl::Span<T> storage)
         {
-            if (!Backing::Adopt(storage))
+            if (!Store().Adopt(storage))
                 return false;
 
             head = Null;

@@ -26,6 +26,7 @@
  * SOFTWARE.
  */
 
+#include "Compiler.hpp"
 #include "CppUtils.hpp"
 
 namespace sl
@@ -531,9 +532,10 @@ public:
 	using TreeCrtpStruct<TreeStruct<T, Member, L, A>, T, Member, A>::GetRight;
 	using TreeCrtpStruct<TreeStruct<T, Member, L, A>, T, Member, A>::GetRoot;
 
+	static_assert(SL_IS_EMPTY(L), "A tree's comparator must be stateless.");
+
 public:
-	TreeStruct(L less = L())
-	: less{sl::Move(less)} { }
+	TreeStruct() = default;
 
 public:
 	void Insert(T *node) {
@@ -542,6 +544,7 @@ public:
 			return;
 		}
 
+		L less {};
 		T *current = GetRoot();
 		while(true) {
 			if(less(*node, *current)) {
@@ -561,9 +564,6 @@ public:
 			}
 		}
 	}
-
-private:
-	L less;
 };
 
 template<typename T, HookStruct T:: *Member, typename A>

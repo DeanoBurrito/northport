@@ -4,6 +4,8 @@
 #error "sl::Atomic<T> is built with GCC intrinsic functions"
 #endif
 
+#include "Compiler.hpp"
+
 namespace sl
 {
     enum class MemoryOrder
@@ -20,6 +22,24 @@ namespace sl
     constexpr inline MemoryOrder Release = MemoryOrder::Release;
     constexpr inline MemoryOrder AcqRel = MemoryOrder::AcqRel;
     constexpr inline MemoryOrder Relaxed = MemoryOrder::Relaxed;
+
+    /* So: I forgot to include a separate order for CAS-fails when writing this
+     * code somewhere, and passed the success order to both, leading to some
+     * nice UB much later in time. This function is the bandaid fix for that,
+     * it turns the success order into the best-case fail order for correctness.
+     */
+    constexpr MemoryOrder FailureOrderFor(MemoryOrder order)
+    {
+        switch (order)
+        {
+        case MemoryOrder::Release:
+            return MemoryOrder::Relaxed;
+        case MemoryOrder::AcqRel:
+            return MemoryOrder::Acquire;
+        default:
+            return order;
+        }
+    }
 
     inline void AtomicThreadFence(MemoryOrder order)
     { 
@@ -43,7 +63,7 @@ namespace sl
 
         alignas(alignment) T value;
 
-        static_assert(__is_trivially_copyable(T), "Bad atomic type");
+        static_assert(SL_IS_TRIVIALLY_COPYABLE(T), "Bad atomic type");
 
     public:
         Atomic() = default;
@@ -133,14 +153,14 @@ namespace sl
             MemoryOrder order = MemoryOrder::SeqCst)
         { 
             return __atomic_compare_exchange(&value, &expected, &desired, 
-                false, (int)order, (int)order);
+                false, (int)order, (int)FailureOrderFor(order));
         }
 
-        bool CompareExchange(T& expected, T desired, 
+        bool CompareExchange(T& expected, T desired,
             MemoryOrder order = MemoryOrder::SeqCst) volatile
-        { 
-            return __atomic_compare_exchange(&value, &expected, &desired, 
-                false, (int)order, (int)order);
+        {
+            return __atomic_compare_exchange(&value, &expected, &desired,
+                false, (int)order, (int)FailureOrderFor(order));
         }
 
         T operator++(int)

@@ -10,6 +10,7 @@
     #else
         #define SL_ALWAYS_INLINE inline
     #endif
+    #define SL_COLD_PATH [[gnu::noinline, gnu::cold]]
     #define SL_PACKED(x) [[gnu::packed]] x
     #define SL_PRINTF_FUNC(fmt, args) [[gnu::format(printf, fmt, args)]]
     #define SL_NAKED_FUNC [[gnu::naked]]
@@ -46,6 +47,9 @@
     #define SL_LEADING_ZEROS_64(x) __builtin_clzll(x)
 
     #define SL_ATOMIC_ALWAYS_LOCK_FREE(s) __atomic_always_lock_free(s, 0)
+    #define SL_IS_EMPTY(type) __is_empty(type)
+    #define SL_IS_TRIVIALLY_COPYABLE(type) __is_trivially_copyable(type)
+    #define SL_LAUNDER(ptr) __builtin_launder(ptr)
 
     #define SL_ASSERT_OFFSET(type, member, offset) \
         static_assert(__is_standard_layout(type), \
@@ -63,8 +67,14 @@ namespace sl
     SL_ALWAYS_INLINE
     void HintSpinloop()
     {
-#ifdef __x86_64__
+#if defined(__x86_64__)
         asm("pause");
+#elif defined(__aarch64__)
+        asm("yield");
+#elif defined(__m68k__)
+        asm("nop");
+#elif defined(__riscv)
+        asm(".insn i 0x0F, 0, x0, x0, 0x010"); //pause, risc-v style
 #else
     #error "Unsupported architecture"
 #endif

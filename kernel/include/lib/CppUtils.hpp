@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Compiler.hpp"
+
 namespace sl
 {
     template<typename T>
@@ -121,6 +123,6 @@ namespace sl
     template<typename T>
     constexpr T* Launder(T* p)
     {
-        return __builtin_launder(p);
+        return SL_LAUNDER(p);
     }
 }
