@@ -116,9 +116,13 @@ namespace Npk
 
     using TransferBufferFlags = sl::Flags<TransferBufferFlag, uint16_t>;
 
-    /* General purpose descriptor used for data transfers. Note that the buffer
-     * has no ownership or lifetime contracts with the buffer it describes,
-     * that is left to the caller.
+    /* General purpose descriptor used for data transfers. The buffer has no
+     * lifetime or ownership contract with what it references, that is left to
+     * the caller. That includes the array of `PageInfo` pointers for
+     * `physical.pages`.
+     * Any counts associated with a buffer should be in bytes (even if the
+     * granule is larger) for consistency, that includes the `length` and
+     * `offset` fields below, and the `residual` count of an IoPacket.
      */
     struct TransferBuffer
     {
@@ -157,7 +161,7 @@ namespace Npk
 
             struct
             {
-                sl::Span<PageInfo> pages;
+                sl::Span<PageInfo*> pages;
             } physical;
         };
     };

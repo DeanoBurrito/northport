@@ -75,7 +75,7 @@ namespace Npk::Private
     }
 
     static void CopySlotMetadata(MemSwapStore& self, uint8_t* packetMetadata,
-        size_t buffer, size_t index, bool toStore)
+        size_t at, size_t index, bool toStore)
     {
         const size_t stride = HwPageMetadataSize();
 
@@ -84,7 +84,7 @@ namespace Npk::Private
         if (self.metadata == nullptr)
             return;
 
-        uint8_t* inPacket = packetMetadata + (buffer * stride);
+        uint8_t* inPacket = packetMetadata + (at * stride);
         uint8_t* inStore = self.metadata + (index * stride);
 
         if (toStore)
@@ -96,35 +96,54 @@ namespace Npk::Private
     static NpkStatus DoTransfer(MemSwapStore& self, Iop* iop)
     {
         auto buffers = GetIopBuffers(iop);
-        const size_t count = buffers.Size();
         const auto& params = GetIopParams(iop).readwrite;
         const uint64_t first = params.offset;
 
-        if (first >= self.pages || count > self.pages - first)
+        if (first >= self.pages)
             return NpkStatus::InvalidArg;
+
+        size_t count = 0;
+        for (size_t i = 0; i < buffers.Size(); i++)
+        {
+            const auto& buffer = buffers[i];
+            const size_t pages = buffer.physical.pages.Size();
+
+            if (buffer.type != TransferBufferType::PageList)
+                return NpkStatus::InvalidArg;
+            if (pages > self.pages - first - count)
+                return NpkStatus::InvalidArg;
+            if (buffer.offset != 0 || buffer.length != pages << PfnShift())
+                return NpkStatus::InvalidArg;
+
+            for (size_t j = 0; j < pages; j++)
+            {
+                if (buffer.physical.pages[j] == nullptr)
+                    return NpkStatus::InvalidArg;
+            }
+
+            count += pages;
+        }
 
         const bool toStore = GetIopType(iop) == IoType::Write;
         auto* metadata = static_cast<uint8_t*>(params.metadata);
 
-        for (size_t i = 0; i < count; i++)
+        size_t at = 0;
+        for (size_t i = 0; i < buffers.Size(); i++)
         {
-            auto& buffer = buffers[i];
+            const auto pages = buffers[i].physical.pages;
 
-            if (buffer.type != IoBufferType::PageList
-                || buffer.physical.pages.Size() != 1)
+            for (size_t j = 0; j < pages.Size(); j++)
             {
-                return NpkStatus::InvalidArg;
+                const size_t index = static_cast<size_t>(first) + at;
+
+                auto result = CopySlot(self, pages[j], index, toStore);
+                if (result != NpkStatus::Success)
+                    return result;
+
+                CopySlotMetadata(self, metadata, at, index, toStore);
+                ReduceIopResidual(iop, PageSize());
+                at++;
             }
-
-            const size_t index = static_cast<size_t>(first) + i;
-            auto result = CopySlot(self, &buffer.physical.pages[0], index,
-                toStore);
-
-            if (result != NpkStatus::Success)
-                return result;
-
-            CopySlotMetadata(self, metadata, i, index, toStore);
-            ReduceIopResidual(iop, 1);
         }
 
         return NpkStatus::Success;
