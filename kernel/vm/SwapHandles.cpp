@@ -19,7 +19,7 @@ namespace Npk::Private
     };
 
     using HandleTrie = Private::Trie<SwapHandleSlot, SwapHandleTrieTraits,
-        HandleTrieBudget>;
+        HandleTrieBudget, TrieNodeTag>;
     static_assert(HandleTrie::LeafFanout > SwapHandleRunLimit);
 
     struct SwapHandleTable

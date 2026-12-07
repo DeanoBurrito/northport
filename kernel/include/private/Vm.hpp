@@ -119,15 +119,39 @@ namespace Npk::Private
         size_t count;
     };
 
-    void* AllocTrieNode(size_t size);
-    void FreeTrieNode(void* node, size_t size);
+    void* AllocTrieNode(size_t size, HeapTag tag);
+    void FreeTrieNode(void* node, size_t size, HeapTag tag);
     void RetireTrieNode(void* node, EbrCallback freeNow);
 
+    constexpr size_t TrieNodeSize(size_t leaf, size_t interior)
+    {
+        size_t size = leaf;
+        if (interior > size)
+            size = interior;
+
+        return (size + TrieNodeAlign - 1) & ~(TrieNodeAlign - 1);
+    }
+
+    template<size_t Fanout, typename Extra>
+    struct TrieInterior
+    {
+        EbrItem retire;
+        sl::Atomic<void*> children[Fanout];
+        Extra extra;
+    };
+
+    template<size_t Fanout>
+    struct TrieInterior<Fanout, void>
+    {
+        EbrItem retire;
+        sl::Atomic<void*> children[Fanout];
+    };
+
     //TODO: fully template and move to syslib
-    template<typename Leaf, typename Traits, size_t Budget>
+    template<typename Leaf, typename Traits, size_t Budget, HeapTag Tag,
+        typename InteriorExtra = void>
     struct Trie
     {
-        constexpr static size_t NodeSize = sizeof(EbrItem) + Budget;
         constexpr static size_t LeafFanout = Budget / sizeof(Leaf);
         constexpr static size_t LeafBits = TrieLog2(LeafFanout);
         constexpr static size_t InteriorFanout = Budget / sizeof(void*);
@@ -141,11 +165,10 @@ namespace Npk::Private
             Leaf slots[LeafFanout];
         };
 
-        struct InteriorNode
-        {
-            EbrItem retire;
-            sl::Atomic<void*> children[InteriorFanout];
-        };
+        using InteriorNode = TrieInterior<InteriorFanout, InteriorExtra>;
+
+        constexpr static size_t NodeSize = TrieNodeSize(sizeof(LeafNode),
+            sizeof(InteriorNode));
 
         static_assert((static_cast<size_t>(1) << LeafBits) == LeafFanout);
         static_assert((static_cast<size_t>(1) << InteriorBits)
@@ -154,12 +177,12 @@ namespace Npk::Private
         static_assert(2 * MaxHeight <= TrieSpares::Capacity);
         static_assert(sizeof(LeafNode) <= NodeSize);
         static_assert(sizeof(InteriorNode) <= NodeSize);
-        static_assert(offsetof(LeafNode, retire) == 0);
-        static_assert(offsetof(InteriorNode, retire) == 0);
+        SL_ASSERT_OFFSET(LeafNode, retire, 0);
+        SL_ASSERT_OFFSET(InteriorNode, retire, 0);
 
         static void FreeRetired(EbrItem* item)
         {
-            FreeTrieNode(item, NodeSize);
+            FreeTrieNode(item, NodeSize, Tag);
         }
 
         static void Retire(void* node)
@@ -173,7 +196,7 @@ namespace Npk::Private
 
             while (spares.count < want)
             {
-                void* node = AllocTrieNode(NodeSize);
+                void* node = AllocTrieNode(NodeSize, Tag);
                 if (node == nullptr)
                     return NpkStatus::Shortage;
 
@@ -186,7 +209,7 @@ namespace Npk::Private
         static void DrainSpares(TrieSpares& spares)
         {
             while (spares.count != 0)
-                FreeTrieNode(spares.nodes[--spares.count], NodeSize);
+                FreeTrieNode(spares.nodes[--spares.count], NodeSize, Tag);
         }
 
         static size_t HeightOf(uintptr_t word)
@@ -596,7 +619,7 @@ namespace Npk::Private
     };
 
     using BookTrie = Private::Trie<sl::Atomic<BookEntry>, BookEntryTraits,
-        BookTrieNodeBytes>;
+        BookTrieNodeBytes, TrieNodeTag>;
 
     /* Sync state for page-in on a book. The struct covers entries `first` to
      * `first + count` and is freed by EBR once its refcount is zero.

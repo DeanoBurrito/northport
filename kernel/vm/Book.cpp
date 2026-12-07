@@ -1408,7 +1408,9 @@ namespace Npk::Private
 
         while (spares.nodeCount < need.nodes)
         {
-            void* node = Private::AllocTrieNode(BookTrie::NodeSize);
+            using namespace Private;
+
+            void* node = AllocTrieNode(BookTrie::NodeSize, TrieNodeTag);
             if (node == nullptr)
                 return NpkStatus::Shortage;
 
@@ -1433,7 +1435,11 @@ namespace Npk::Private
         }
 
         while (void* node = PopChain(&spares.nodes))
-            Private::FreeTrieNode(node, BookTrie::NodeSize);
+        {
+            using namespace Private;
+
+            FreeTrieNode(node, BookTrie::NodeSize, TrieNodeTag);
+        }
 
         spares = {};
     }

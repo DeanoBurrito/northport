@@ -285,9 +285,9 @@ namespace Npk::Private
         NPK_ASSERT(result == NpkStatus::Success);
     }
 
-    void* AllocTrieNode(size_t size)
+    void* AllocTrieNode(size_t size, HeapTag tag)
     {
-        void* node = PoolAllocWired(size, TrieNodeTag);
+        void* node = PoolAllocWired(size, tag);
         if (node == nullptr)
             return nullptr;
 
@@ -297,9 +297,9 @@ namespace Npk::Private
         return node;
     }
 
-    void FreeTrieNode(void* node, size_t size)
+    void FreeTrieNode(void* node, size_t size, HeapTag tag)
     {
-        PoolFreeWired(node, size, TrieNodeTag);
+        PoolFreeWired(node, size, tag);
     }
 
     void RetireTrieNode(void* node, EbrCallback freeNow)
