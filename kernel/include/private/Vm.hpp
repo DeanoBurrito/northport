@@ -63,17 +63,12 @@ namespace Npk::Private
     }
 
     constexpr auto SwapHandleLimit = GetSwapHandleLimit(sizeof(BookEntry) * 8);
-    constexpr auto SwapHandleStoreBits = 7;
-    constexpr auto SwapHandleLocBits = 24;
     constexpr size_t SwapHandleRunLimit = 16;
-    constexpr size_t SwapLocationStoreLimit = 1 << SwapHandleStoreBits;
-    constexpr size_t SwapLocationSegmentLimit = 1 << SwapHandleLocBits;
-    constexpr size_t SwapLocationIndexLimit = 1 << SwapHandleLocBits;
     constexpr SwapHandle NoSwapHandle = 0;
 
-    //+1 to include a "no location" value.
-    static_assert(SwapHandleStoreBits + SwapHandleLocBits + 1 <=
-        sizeof(SwapHandle) * 8);
+    constexpr size_t SwapStoreBits = 6;
+    constexpr size_t SwapOffsetBits = 32;
+    constexpr size_t SwapStoreLimit = (size_t(1) << SwapStoreBits) - 1;
 
     //set in `VmRange::faultRefs` once a detach owns the range.
     constexpr uint32_t VmRangeDying = 1u << 31;
@@ -752,15 +747,13 @@ namespace Npk::Private
     struct SwapLocation
     {
         uint32_t store;
-        uint32_t segment;
-        uint32_t index;
+        uint32_t offset;
     };
 
     struct SwapHandleSlot
     {
-        sl::Atomic<size_t> state;
-        sl::Atomic<uint32_t> where;
-        sl::Atomic<uint32_t> index;
+        sl::Atomic<uint32_t> state;
+        sl::Atomic<uint32_t> offset; //protected by the store's lock
     };
 
     enum class TrimPressure
@@ -1161,7 +1154,7 @@ namespace Npk::Private
      * referenced (the swap location and data in the swap store itself).
      * Must be called at passive IPL with the store's lock held.
      */
-    void FreeSwapHandle(SwapHandle handle);
+    NpkStatus FreeSwapHandle(SwapHandle handle);
 
     /* Attempts to change `handle` from one state to another (`from` -> `to`).
      * If the generation changes during the transition, it retries. Other
