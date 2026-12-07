@@ -848,6 +848,7 @@ R"(                                             888                      )"
             lowCount, highCount);
 
         Private::InitSwapHandles();
+        Private::InitSwapStores();
 
         //TODO: init trimmer thread here
         if (memswapPages != 0)

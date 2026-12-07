@@ -277,10 +277,10 @@ namespace Npk::Private
         memSwap.io.End = nullptr;
         memSwap.io.refcount = 1;
 
-        SwapStoreDesc desc {};
+        SwapStoreDescriptor desc {};
         desc.io = &memSwap.io;
         desc.name = "mem-swap"_span;
-        desc.priority = 0;
+        desc.priority = 1;
         desc.capacityPages = pages;
         desc.segmentPages = sl::Max<size_t>(1, segPages);
 

@@ -346,8 +346,15 @@ namespace Npk::Private
 
     static void FreeHandle(SwapHandle handle)
     {
-        if (handle != NoSwapHandle)
-            SwapFreeHandle(handle);
+        if (handle == NoSwapHandle)
+            return;
+
+        const auto result = CleanupAndFreeSwapHandle(handle);
+        if (result == NpkStatus::Success)
+            return;
+
+        Log("Swap handle %u leaked: %s", LogLevel::Error, handle,
+            StatusStr(result));
     }
 
     //must hold the lock bit for `value`.
@@ -370,7 +377,7 @@ namespace Npk::Private
             out.handle = BookEntrySwap(value);
             return;
 
-        case BookEntryType::Marker:
+        case BookEntryType::Busy:
             out.result = BookFindResult::Filling;
             out.fill = BookEntryFill(value);
             out.fill->refs.FetchAdd(1, sl::Relaxed);
@@ -417,7 +424,7 @@ namespace Npk::Private
             take.handles[take.handleCount++] = BookEntrySwap(value);
             break;
 
-        case BookEntryType::Marker:
+        case BookEntryType::Busy:
         {
             BookFill* fill = BookEntryFill(value);
             const size_t i = index - fill->first;
@@ -1692,7 +1699,7 @@ namespace Npk::Private
                 BookUnrefCell(cells[i]);
             }
             for (size_t i = 0; i < take.handleCount; i++)
-                SwapFreeHandle(take.handles[i]);
+                FreeHandle(take.handles[i]);
             for (size_t i = 0; i < take.pageCount; i++)
                 sink(take.pages[i], arg);
 

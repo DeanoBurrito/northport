@@ -45,8 +45,6 @@ namespace Npk
 
     using VmFlags = sl::Flags<VmFlag>;
 
-    using SwapSlot = uint64_t;
-
     /* Describes how entries are added and removed from the book, and what an
      * empty entry should mean.
      */

@@ -68,6 +68,8 @@ namespace Npk::Private
 
     constexpr size_t SwapStoreBits = 6;
     constexpr size_t SwapOffsetBits = 32;
+    constexpr size_t SwapSegmentBits = 24;
+    constexpr size_t SwapIndexBits = 24;
     constexpr size_t SwapStoreLimit = (size_t(1) << SwapStoreBits) - 1;
 
     //set in `VmRange::faultRefs` once a detach owns the range.
@@ -82,13 +84,15 @@ namespace Npk::Private
     static_assert((size_t)LiveList::Count < LiveListIsolated);
 
     constexpr size_t MaxSourceClusterPages = BookFillLimit;
-
     constexpr size_t MaxClusterPages = 16;
     constexpr size_t DefaultClusterPages = 8;
+    constexpr size_t MaxSwapClusterPages = BookFillLimit;
+    static_assert(MaxSwapClusterPages <= SwapHandleRunLimit);
 
     /* Forward declarations.
      */
     struct BookFill;
+    struct SwapStore;
 
     enum class ZoneSharing
     {
@@ -602,7 +606,7 @@ namespace Npk::Private
          * The address bits point at a `BookFill` structure that can be used to
          * synchronize on completion.
          */
-        Marker = 3,
+        Busy = 3,
     };
 
     struct BookEntryTraits
@@ -756,6 +760,50 @@ namespace Npk::Private
         sl::Atomic<uint32_t> offset; //protected by the store's lock
     };
 
+    /* Internal representation of a swap store location, encoded for brevity.
+     */
+    using SwapSlot = uint64_t;
+
+    /* Descriptor handed to the swap mid-layer to describe a swap backend. All
+     * fields must be filled in by the caller of `RegisterSwapStore()`.
+     *
+     * A swap store is a companion to a pager: pagers deal in pages that come
+     * from a source, swap stores are for pages with no source (anon objects,
+     * amaps).
+     */
+    struct SwapStoreDescriptor
+    {
+        /* Interface where read and write ops for this store should be sent.
+         * The `offset` field of those IoPackets is in pages.
+         * The `metadata` field contains buffers, each `HwPageMetadataSize()`
+         * bytes in size, for pages being transferred. If the system has no per
+         * page metadata this buffer will be null. The metadata storage location
+         * is left to the backend.
+         * For implementation convenience, a single packet will always ask for
+         * pages in the same segment (i.e. it never crosses segment boundaries).
+         */
+        IoInterface* io;
+
+        /* Human-readable string, has no observable effect besides "coolness".
+         */
+        sl::StringSpan name;
+
+        /* Absolute priority of this store, lower is better (and implied to be
+         * faster). 0 is an error.
+         */
+        size_t priority;
+
+        /* Count of pages this store can hold. Should be a multiple of
+         * `segmentPages`, otherwise slack capacity may be wasted.
+         */
+        size_t capacityPages;
+
+        /* Count of pages per-segment, where a segment is a contiguous cluster
+         * of pages in a store that are allocated/freed together.
+         */
+        size_t segmentPages;
+    };
+
     enum class TrimPressure
     {
         None,
@@ -807,7 +855,7 @@ namespace Npk::Private
     SL_ALWAYS_INLINE
     BookFill* BookEntryFill(BookEntry entry)
     {
-        if (GetBookEntryType(entry) != BookEntryType::Marker)
+        if (GetBookEntryType(entry) != BookEntryType::Busy)
             return nullptr;
 
         return reinterpret_cast<BookFill*>(entry & BookEntryAddrMask);
@@ -841,7 +889,7 @@ namespace Npk::Private
     SL_ALWAYS_INLINE
     BookEntry MakeBookEntry(BookFill* fill)
     {
-        const auto kind = static_cast<BookEntry>(BookEntryType::Marker);
+        const auto kind = static_cast<BookEntry>(BookEntryType::Busy);
 
         return reinterpret_cast<BookEntry>(fill)
             | (kind << BookEntryTypeShift);
@@ -1188,6 +1236,36 @@ namespace Npk::Private
      * The location's generation is bumped and its state untouched.
      */
     void BindSwapLocation(SwapHandle handle, const SwapLocation& where);
+
+    /* Frees and releases resources associated with the swap handle (its
+     * referenced location) and then frees the handle.
+     * Must be called at passive IPL without the store's lock held.
+     */
+    NpkStatus CleanupAndFreeSwapHandle(SwapHandle handle);
+
+    /* Reads the swap config, once at boot: must be called before any store
+     * registers.
+     */
+    void InitSwapStores();
+
+    /* Attempts to create a new swap store backend from `desc`. If successful an
+     * opaque pointer to the store is placed in `*out`, otherwise `*out` is
+     * unchanged.
+     *
+     * *Currently* a store cannot be unregistered, this is a one-way trip.
+     */
+    NpkStatus RegisterSwapStore(SwapStore** out,
+        const SwapStoreDescriptor& desc);
+
+    /* Whether swapping is available at all: requires a registered swap backend
+     * and the mechanism enabled in the kernel config store (the default).
+     */
+    bool SwapAvailable();
+
+    /* Returns the largest cluster size currently available. Limit is derived
+     * from attached stores. Always > 0 and <= MaxSwapClusterPages.
+     */
+    size_t GetSwapClusterLimit();
 
     LiveListHead& GetLiveListHead(SystemDomain& dom, LiveList which);
     //NOTE: assumes `dom.liveLists.lock` is held
