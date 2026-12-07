@@ -488,7 +488,7 @@ namespace Npk
 #define ELF32_R_INFO(s, t) (((s) << 8) + (unsigned char)(t))
 #define ELF64_R_SYM(i) ((i) >> 32)
 #define ELF64_R_TYPE(i) ((i) & 0xFFFF'FFFFl)
-#define ELF64_R_INFO(s, t) ((s) << 32 + ((t) 0xFFFF'FFFFl))
+#define ELF64_R_INFO(s, t) (((s) << 32) + ((t) & 0xFFFF'FFFFl))
 
     using Elf32_Relr = Elf_Word;
     using Elf64_Relr = Elf_Xword;
@@ -577,7 +577,7 @@ namespace Npk
     constexpr Elf_Word R_RISCV_GOT_HI20 = 20;
     constexpr Elf_Word R_RISCV_TLS_GOT_HI20 = 21;
     constexpr Elf_Word R_RISCV_TLS_GD_HI20 = 22;
-    constexpr Elf_Word R_RISCV_PCREL_HI20 = 24;
+    constexpr Elf_Word R_RISCV_PCREL_HI20 = 23;
     constexpr Elf_Word R_RISCV_PCREL_LO12_I = 24;
     constexpr Elf_Word R_RISCV_PCREL_LO12_S = 25;
     constexpr Elf_Word R_RISCV_HI20 = 26;
@@ -607,6 +607,23 @@ namespace Npk
     constexpr Elf_Word R_RISCV_SET32 = 56;
     constexpr Elf_Word R_RISCV_32_PCREL = 57;
     constexpr Elf_Word R_RISCV_IRELATIVE = 58;
+
+    constexpr Elf_Word R_AARCH64_NONE = 0;
+    constexpr Elf_Word R_AARCH64_ABS64 = 257;
+    constexpr Elf_Word R_AARCH64_ABS32 = 258;
+    constexpr Elf_Word R_AARCH64_ABS16 = 259;
+    constexpr Elf_Word R_AARCH64_PREL64 = 260;
+    constexpr Elf_Word R_AARCH64_PREL32 = 261;
+    constexpr Elf_Word R_AARCH64_PREL16 = 262;
+    constexpr Elf_Word R_AARCH64_COPY = 1024;
+    constexpr Elf_Word R_AARCH64_GLOB_DAT = 1025;
+    constexpr Elf_Word R_AARCH64_JUMP_SLOT = 1026;
+    constexpr Elf_Word R_AARCH64_RELATIVE = 1027;
+    constexpr Elf_Word R_AARCH64_TLS_DTPMOD = 1028;
+    constexpr Elf_Word R_AARCH64_TLS_DTPREL = 1029;
+    constexpr Elf_Word R_AARCH64_TLS_TPREL = 1030;
+    constexpr Elf_Word R_AARCH64_TLSDESC = 1031;
+    constexpr Elf_Word R_AARCH64_IRELATIVE = 1032;
 
     struct Elf32_Phdr
     {
@@ -644,6 +661,10 @@ namespace Npk
     constexpr Elf_Word PT_HIOS = 0x6FFF'FFFF;
     constexpr Elf_Word PT_LOPROC = 0x7000'0000;
     constexpr Elf_Word PT_HIPROC = 0x7FFF'FFFF;
+    constexpr Elf_Word PT_GNU_EH_FRAME = 0x6474'E550;
+    constexpr Elf_Word PT_GNU_STACK = 0x6474'E551;
+    constexpr Elf_Word PT_GNU_RELRO = 0x6474'E552;
+    constexpr Elf_Word PT_GNU_PROPERTY = 0x6474'E553;
     constexpr Elf_Word PT_NPK_DRIVER = 0x6E70'6B64; //'npkd'
 
     constexpr Elf_Word PF_X = 0x1;
@@ -717,4 +738,10 @@ namespace Npk
     constexpr Elf_Sword DT_HIOS = 0x6FFF'FFFF0;
     constexpr Elf_Sword DT_LPROC = 0x7000'0000;
     constexpr Elf_Sword DT_HPROC = 0x7FFF'FFFF;
+
+    constexpr Elf_Xword DF_ORIGIN = 0x1;
+    constexpr Elf_Xword DF_SYMBOLIC = 0x2;
+    constexpr Elf_Xword DF_TEXTREL = 0x4;
+    constexpr Elf_Xword DF_BIND_NOW = 0x8;
+    constexpr Elf_Xword DF_STATIC_TLS = 0x10;
 }

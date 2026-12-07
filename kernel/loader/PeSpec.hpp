@@ -262,4 +262,57 @@ namespace Npk
     constexpr uint32_t IMAGE_SCN_MEM_EXECUTE = 0x2000'0000;
     constexpr uint32_t IMAGE_SCN_MEM_READ = 0x4000'0000;
     constexpr uint32_t IMAGE_SCN_MEM_WRITE = 0x8000'0000;
+
+    constexpr uint32_t IMAGE_NT_SIGNATURE = 0x0000'4550;
+
+    struct IMAGE_BASE_RELOCATION
+    {
+        uint32_t VirtualAddress;
+        uint32_t SizeOfBlock;
+        //uint16_t TypeOffset[];
+    };
+
+    constexpr uint16_t IMAGE_REL_BASED_ABSOLUTE = 0;
+    constexpr uint16_t IMAGE_REL_BASED_HIGH = 1;
+    constexpr uint16_t IMAGE_REL_BASED_LOW = 2;
+    constexpr uint16_t IMAGE_REL_BASED_HIGHLOW = 3;
+    constexpr uint16_t IMAGE_REL_BASED_HIGHADJ = 4;
+    constexpr uint16_t IMAGE_REL_BASED_DIR64 = 10;
+
+    struct IMAGE_IMPORT_DESCRIPTOR
+    {
+        union
+        {
+            uint32_t Characteristics;
+            uint32_t OriginalFirstThunk;
+        };
+        uint32_t TimeDateStamp;
+        uint32_t ForwarderChain;
+        uint32_t Name;
+        uint32_t FirstThunk;
+    };
+
+    struct IMAGE_IMPORT_BY_NAME
+    {
+        uint16_t Hint;
+        char Name[]; //NUL-terminated
+    };
+
+    constexpr uint32_t IMAGE_ORDINAL_FLAG32 = 0x8000'0000;
+    constexpr uint64_t IMAGE_ORDINAL_FLAG64 = 0x8000'0000'0000'0000;
+
+    struct IMAGE_EXPORT_DIRECTORY
+    {
+        uint32_t Characteristics;
+        uint32_t TimeDateStamp;
+        uint16_t MajorVersion;
+        uint16_t MinorVersion;
+        uint32_t Name;
+        uint32_t Base;
+        uint32_t NumberOfFunctions;
+        uint32_t NumberOfNames;
+        uint32_t AddressOfFunctions;
+        uint32_t AddressOfNames;
+        uint32_t AddressOfNameOrdinals;
+    };
 }
