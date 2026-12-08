@@ -35,7 +35,7 @@ namespace Npk
         uint16_t validCount;
     };
     static_assert(sizeof(PtPageInfo) <= sizeof(PageInfo));
-    static_assert(offsetof(PtPageInfo, freeHook) == 0);
+    SL_ASSERT_OFFSET(PtPageInfo, freeHook, 0);
     static_assert(sizeof(PtPageInfo) <= offsetof(PageInfo, flags));
 
     enum class WalkResult

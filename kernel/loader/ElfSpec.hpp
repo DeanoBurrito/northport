@@ -625,6 +625,15 @@ namespace Npk
     constexpr Elf_Word R_AARCH64_TLSDESC = 1031;
     constexpr Elf_Word R_AARCH64_IRELATIVE = 1032;
 
+    constexpr Elf_Word EF_RISCV_RVC = 0x0001;
+    constexpr Elf_Word EF_RISCV_FLOAT_ABI_SOFT = 0x0000;
+    constexpr Elf_Word EF_RISCV_FLOAT_ABI_SINGLE = 0x0002;
+    constexpr Elf_Word EF_RISCV_FLOAT_ABI_DOUBLE = 0x0004;
+    constexpr Elf_Word EF_RISCV_FLOAT_ABI_QUAD = 0x0006;
+    constexpr Elf_Word EF_RISCV_FLOAT_ABI = 0x0006;
+    constexpr Elf_Word EF_RISCV_RVE = 0x0008;
+    constexpr Elf_Word EF_RISCV_TSO = 0x0010;
+
     struct Elf32_Phdr
     {
         Elf_Word p_type;

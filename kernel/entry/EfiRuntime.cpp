@@ -137,8 +137,11 @@ namespace Npk
         }
 
         const size_t rtDescsLen = rtDescCount * details.memmapDescSize;
+        MapBatch batch {};
+        ResetMapBatch(batch, HwKernelMap(), {});
+
         const uintptr_t rtDescsBase = virtBase;
-        for (size_t off = 0; off < rtDescsLen; 
+        for (size_t off = 0; off < rtDescsLen;
             off += PageSize(), virtBase += PageSize())
         {
             auto* page = AllocPage(false);
@@ -191,10 +194,11 @@ namespace Npk
                     //something is already mapped here, backup the address
                     //and then re-map it as we expect it.
                     Paddr prevPaddr = 0;
-                    NPK_ASSERT(ClearKernelMap(paddr, &prevPaddr)
-                        == NpkStatus::Success);
-                    NPK_ASSERT(SetKernelMap(paddr, paddr, rtFlags)
-                        == NpkStatus::Success);
+                    result = ClearKernelMap(batch, &prevPaddr, paddr);
+                    NPK_ASSERT(result == NpkStatus::Success);
+
+                    result = SetKernelMap(paddr, paddr, rtFlags);
+                    NPK_ASSERT(result == NpkStatus::Success);
                     NPK_ASSERT(prevPaddr == paddr);
 
                     NPK_ASSERT(preservedCount < MaxPreservedMaps);
@@ -205,8 +209,8 @@ namespace Npk
 
                 if (isRuntime)
                 {
-                    NPK_ASSERT(SetKernelMap(virtBase, paddr, rtFlags)
-                        == NpkStatus::Success);
+                    result = SetKernelMap(virtBase, paddr, rtFlags);
+                    NPK_ASSERT(result == NpkStatus::Success);
                     virtBase += PageSize();
                 }
             }
@@ -227,6 +231,7 @@ namespace Npk
         }
 
         HwFlushTlb(FlushGlobals());
+        MapBatchDropRanges(batch);
 
         NpkStatus result = NpkStatus::Success;
         auto* rtIdent = reinterpret_cast<sl::EfiRuntimeServices*>(rtPaddr);
@@ -275,10 +280,12 @@ namespace Npk
                 for (size_t k = 0; k < preservedCount && !skip; k++)
                     skip = preserved[k] == paddr;
                 if (!skip)
-                    ClearKernelMap(paddr, nullptr);
+                    ClearKernelMap(batch, nullptr, paddr);
             }
         }
+
         HwFlushTlb(FlushGlobals());
+        MapBatchDropRanges(batch);
         LowerIpl(prevIpl);
 
         if (result != NpkStatus::Success)
@@ -286,7 +293,8 @@ namespace Npk
             for (size_t i = rtDescsBase; i < virtBase; i += PageSize())
             {
                 Paddr paddr;
-                NPK_ASSERT(ClearKernelMap(i, &paddr) == NpkStatus::Success);
+                result = ClearKernelMap(batch, &paddr, i);
+                NPK_ASSERT(result == NpkStatus::Success);
 
                 if (i < rtDescsBase + rtDescsLen)
                 {
@@ -299,6 +307,8 @@ namespace Npk
             //`virtBase` back to how it was, to avoid leaking address space.
             virtBase = rtDescsBase;
             HwFlushTlb(FlushGlobals());
+            MapBatchDropRanges(batch);
+            FinishMapBatch(batch);
 
             return result;
         }
@@ -306,6 +316,8 @@ namespace Npk
         efiRtTable = reinterpret_cast<sl::EfiRuntimeServices*>(rtVaddr);
         Log("EFI runtime services available, table at %p", LogLevel::Info,
             efiRtTable);
+
+        FinishMapBatch(batch);
 
         return NpkStatus::Success;
     }

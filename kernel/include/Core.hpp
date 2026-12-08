@@ -573,7 +573,7 @@ namespace Npk
         ClockEvent event;
     };
 
-    static_assert(offsetof(Timer, base) == 0, "Bad struct layout");
+    SL_ASSERT_OFFSET(Timer, base, 0);
 
     using WaitableMpScQueue = sl::QueueMpSc<Waitable, &Waitable::mpscHook>;
     using WaitableOwnerList = sl::FwdList<Waitable, &Waitable::ownerListHook>;

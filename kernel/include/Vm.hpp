@@ -241,7 +241,7 @@ namespace Npk
          */
         BookKind kind;
     };
-    static_assert(offsetof(Book, retire) == 0);
+    SL_ASSERT_OFFSET(Book, retire, 0);
 
     /* Represents a set of pages over a VmRange, can be CoW'd.
      */
@@ -250,7 +250,7 @@ namespace Npk
         Book book;
         sl::RefCount refcount;
     };
-    static_assert(offsetof(Amap, book) == 0);
+    SL_ASSERT_OFFSET(Amap, book, 0);
 
     namespace Private
     {

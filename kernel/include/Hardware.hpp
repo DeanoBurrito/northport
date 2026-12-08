@@ -838,6 +838,12 @@ namespace Npk
     SL_ALWAYS_INLINE
     void HwSetPending(IplWord word);
 
+    /* Atomically clears pending work bits for the current cpu, leaving the
+     * level and flags untouched. Must have acquire semantics.
+     */
+    SL_ALWAYS_INLINE
+    void HwClearPending(IplWord word);
+
     /* Performs a CAS operation on the current cpu's IplWord value. This is an
      * arch specific hook because the entire operation needs to be atomic,
      * and per-cpu storage can use non-portable addressing modes.

@@ -632,7 +632,7 @@ namespace Npk::Private
         size_t count;
         SwapHandle handles[BookFillLimit];
     };
-    static_assert(offsetof(BookFill, retire) == 0);
+    SL_ASSERT_OFFSET(BookFill, retire, 0);
 
     struct AnonSharer
     {
