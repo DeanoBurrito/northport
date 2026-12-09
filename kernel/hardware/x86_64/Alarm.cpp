@@ -124,6 +124,51 @@ namespace Npk
         ArmLapicTimer(LapicTicksUntil(state, state.tscExpiry));
     }
 
+    static void InnerSyncPvTimeline(AlarmState& state, uint32_t begin)
+    {
+        const bool prevIntrs = IntrsOff();
+
+        auto pvStruct = ReadPvClock();
+        if (PvClockVersion() != begin)
+        {
+            if (prevIntrs)
+                IntrsOn();
+            return;
+        }
+
+        const auto tpFreq = sl::TimePoint::Frequency;
+        const auto pvFreq = PvClockFrequency(pvStruct);
+        NPK_ASSERT(pvFreq != 0);
+        NPK_ASSERT(ReadTsc() >= pvStruct.tscReference);
+
+        const bool init = state.timeSource == TimelineSource::None;
+        auto before = PlaceOnTimeline(state, ReadTsc()).epoch;
+        if (init)
+            before = 0;
+
+        const auto toNanos = sl::TimeConversion::Create(pvFreq, tpFreq);
+        const auto toTicks = sl::TimeConversion::Create(tpFreq, pvFreq);
+        AdjustTimeline(state, toNanos, toTicks, pvStruct.tscReference,
+            pvStruct.systemTime);
+        state.lastPvVersion = begin;
+
+        if (!init)
+            NPK_ASSERT(PlaceOnTimeline(state, ReadTsc()).epoch >= before);
+
+        if (state.hasArmRequest)
+            SetAlarm(state, state.armedExpiry);
+        if (prevIntrs)
+            IntrsOn();
+
+        /*
+        if (pvStruct.flags.Has(PvClockFlag::GuestStopped))
+        {
+            Log("Guest was stopped, a large backlog of events may fire",
+                LogLevel::Info);
+        }
+        */
+    }
+
     static uint32_t SyncPvTimeline(AlarmState& state)
     {
         while (true)
@@ -138,43 +183,7 @@ namespace Npk
             if (begin == state.lastPvVersion)
                 return begin;
 
-            auto pvStruct = ReadPvClock();
-            if (PvClockVersion() != begin)
-                return begin;
-
-            const auto tpFreq = sl::TimePoint::Frequency;
-            const auto pvFreq = PvClockFrequency(pvStruct);
-            NPK_ASSERT(pvFreq != 0);
-            NPK_ASSERT(ReadTsc() >= pvStruct.tscReference);
-
-            const bool prevIntrs = IntrsOff();
-
-            const bool init = state.timeSource == TimelineSource::None;
-            auto before = PlaceOnTimeline(state, ReadTsc()).epoch;
-            if (init)
-                before = 0;
-
-            const auto toNanos = sl::TimeConversion::Create(pvFreq, tpFreq);
-            const auto toTicks = sl::TimeConversion::Create(tpFreq, pvFreq);
-            AdjustTimeline(state, toNanos, toTicks, pvStruct.tscReference,
-                pvStruct.systemTime);
-            state.lastPvVersion = begin;
-
-            if (!init)
-                NPK_ASSERT(PlaceOnTimeline(state, ReadTsc()).epoch >= before);
-
-            if (state.hasArmRequest)
-                SetAlarm(state, state.armedExpiry);
-            if (prevIntrs)
-                IntrsOn();
-
-            /*
-            if (pvStruct.flags.Has(PvClockFlag::GuestStopped))
-            {
-                Log("Guest was stopped, a large backlog of events may fire",
-                    LogLevel::Info);
-            }
-            */
+            InnerSyncPvTimeline(state, begin);
         }
     }
 
@@ -289,17 +298,18 @@ namespace Npk
         if (state.timeSource == TimelineSource::None)
             return {};
 
-        if (state.timeSource == TimelineSource::Tsc)
-            return PlaceOnTimeline(state, ReadTsc());
-
-        while (true)
+        uint64_t tsc = ReadTsc();
+        if (state.timeSource != TimelineSource::Tsc)
         {
-            const auto begin = SyncPvTimeline(state);
-            const auto tsc = ReadTsc();
-            if (PvClockVersion() != begin)
-                continue;
-
-            return PlaceOnTimeline(state, tsc);
+            while (true)
+            {
+                const auto begin = SyncPvTimeline(state);
+                tsc = ReadTsc();
+                if (PvClockVersion() == begin)
+                    break;
+            }
         }
+
+        return PlaceOnTimeline(state, tsc);
     }
 }
