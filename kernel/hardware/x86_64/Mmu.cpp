@@ -486,11 +486,9 @@ namespace Npk
             //so they must point at something valid: paddr=0 isnt necessarily.
             //Some older AMD cpus can send you an MCE or reset the system if
             //a non-ram mapping exists with an incorrect caching mode.
-            //So we use the domain's zero page, which is known to be valid
+            //So we use the domain's bogus page, which is known to be valid
             //ram (what these mappings are for).
-            //We do open up the danger that there is now a writable path to the
-            //zero page, but that would be caught pretty quickly.
-            const Paddr placeholder = sysDomain0.zeroPage;
+            const Paddr placeholder = sysDomain0.bogusPage;
             NPK_ASSERT(placeholder != 0);
 
             for (size_t i = 0; i < slots; i++)

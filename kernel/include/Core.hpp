@@ -987,8 +987,9 @@ namespace Npk
         uintptr_t pmaBase;
         HwMap* kernelMap;
         VmSpace* kernelSpace;
-        Paddr zeroPage;
-        
+        Paddr zeroPage; //readonly zeroes, valid ram
+        Paddr bogusPage; //writeonly, valid ram
+
         struct
         {
             IplSpinLock<Ipl::Dpc> lock;
@@ -1574,6 +1575,24 @@ namespace Npk
         auto page = LookupPageInfo(paddr);
 
         return !PageHasFlag(page, PageVmFlag::Poison);
+    }
+
+    /* Returns whether `paddr` corresponds to a zero page for the current
+     * domain. Assumes `paddr` is managed by the current domain.
+     */
+    SL_ALWAYS_INLINE
+    bool IsZeroPage(Paddr paddr)
+    {
+        return paddr == sysDomain0.zeroPage;
+    }
+
+    /* returns whether `paddr` corresponds to a bogus page for the current
+     * domain. Assumes `paddr` is managed by the current domain.
+     */
+    SL_ALWAYS_INLINE
+    bool IsBogusPage(Paddr paddr)
+    {
+        return paddr == sysDomain0.bogusPage;
     }
 
     /* Helper function for accessing `PageInfo::owner` field, which is a

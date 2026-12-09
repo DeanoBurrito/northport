@@ -921,6 +921,7 @@ R"(                                             888                      )"
             pmaGranule), pmaGranule);
         initState.vmAllocHead = HwInitBspMmu(initState);
         sysDomain0.zeroPage = initState.PmAlloc();
+        sysDomain0.bogusPage = initState.PmAlloc();
 
         //3. Setup kernel virtual address space: this function switches to it
         //internally, since the pmm freelist needs the kernel tables active.
