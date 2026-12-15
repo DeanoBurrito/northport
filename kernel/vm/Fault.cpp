@@ -312,10 +312,10 @@ namespace Npk::Private
         if (page != nullptr)
         {
             SwapOp op {};
-            result = SwapBeginRead(op, { fill->handles, 1 }, { &page, 1 });
+            result = BeginSwapRead(op, { fill->handles, 1 }, { &page, 1 });
 
             if (result == NpkStatus::Success || result == NpkStatus::Pending)
-                result = SwapEndRead(op);
+                result = EndSwapRead(op);
         }
 
         const bool hasSuccess = result == NpkStatus::Success;

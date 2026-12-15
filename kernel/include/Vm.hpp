@@ -45,6 +45,18 @@ namespace Npk
 
     using VmFlags = sl::Flags<VmFlag>;
 
+    /* Advice on how soon a page is expected to be requested in main memory.
+     * Larger is colder (e.g. page will be paged out for longer), range of
+     * 0 to 0xFF.
+     * On the provider side it's a guess and on the consumer side it's a hint.
+     */
+    using SwapWeight = uint8_t;
+
+    constexpr SwapWeight SwapWeightSoon = 0;
+    constexpr SwapWeight SwapWeightNormal = 64;
+    constexpr SwapWeight SwapWeightLater = 128;
+    constexpr SwapWeight SwapWeightCold = 255;
+
     /* Describes how entries are added and removed from the book, and what an
      * empty entry should mean.
      */

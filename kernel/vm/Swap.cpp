@@ -48,6 +48,7 @@ namespace Npk::Private
     constexpr size_t MaxSwapReserveSlots = sizeof(size_t) * 8;
     constexpr size_t MaxSwapSegments = size_t(1) << Bits::SegmentBits;
     constexpr size_t MaxSwapSegmentPages = size_t(1) << Bits::IndexBits;
+    constexpr size_t NoSwapReserveSlot = ~size_t(0);
     constexpr size_t NoSwapSegment = ~size_t(0);
     constexpr uint32_t NoFreeSegment = ~uint32_t(0);
     static_assert(MaxSwapSegments <= NoFreeSegment);
@@ -171,6 +172,16 @@ namespace Npk::Private
         return fields;
     }
 
+    static SwapBand GetSwapBand(SwapWeight weight)
+    {
+        if (weight < SwapWeightNormal)
+            return SwapBand::Hot;
+        if (weight < SwapWeightLater)
+            return SwapBand::Warm;
+
+        return SwapBand::Cold;
+    }
+
     static size_t SegmentBitmapBytes(const SwapStore& store)
     {
         return sl::BitmapWordCount(store.segmentPages) * sizeof(uintptr_t);
@@ -220,6 +231,18 @@ namespace Npk::Private
         return (fields.segment * store.segmentPages) + fields.index;
     }
 
+    static SwapLocation GetLocation(const SwapStore& store, size_t segment,
+        size_t index)
+    {
+        const size_t offset = (segment * store.segmentPages) + index;
+
+        SwapLocation where {};
+        where.store = static_cast<uint32_t>(store.index);
+        where.offset = static_cast<uint32_t>(offset);
+
+        return where;
+    }
+
     static size_t LocationSegment(const SwapStore& store,
         const SwapLocation& where)
     {
@@ -230,6 +253,59 @@ namespace Npk::Private
         const SwapLocation& where)
     {
         return where.offset % store.segmentPages;
+    }
+
+    static SwapSlot GetSlotForLocation(const SwapStore& store,
+        const SwapLocation& where)
+    {
+        const size_t which = LocationSegment(store, where);
+        const size_t index = LocationIndex(store, where);
+
+        return SlotAt(store, which, index);
+    }
+
+    static size_t ClaimReserveSlot(SwapReserve& reserve)
+    {
+        size_t mask = reserve.freeMask.Load(sl::Acquire);
+
+        while (mask != 0)
+        {
+            const size_t slot = SL_TRAILING_ZEROS(mask);
+            const size_t without = mask & ~(size_t(1) << slot);
+
+            if (reserve.freeMask.CompareExchange(mask, without, sl::AcqRel))
+                return slot;
+
+            //retry with the `mask` someone else left.
+        }
+
+        return NoSwapReserveSlot;
+    }
+
+    static void ReleaseReserveSlot(SwapReserve& reserve, size_t slot)
+    {
+        if (slot == NoSwapReserveSlot)
+            return;
+
+        NPK_ASSERT(slot < reserve.slots);
+        reserve.freeMask.Or(size_t(1) << slot, sl::AcqRel);
+    }
+
+    static void* GetReservePacket(SwapReserve& reserve, size_t slot)
+    {
+        auto* base = static_cast<uint8_t*>(reserve.packets);
+
+        return base + (slot * reserve.packetSize);
+    }
+
+    static void* GetReserveMetadata(SwapReserve& reserve, size_t slot)
+    {
+        if (reserve.metadata == nullptr)
+            return nullptr;
+
+        const size_t stride = HwPageMetadataSize() * MaxSwapClusterPages;
+
+        return reserve.metadata + (slot * stride);
     }
 
     static size_t ReserveMetadataBytes(const SwapReserve& reserve)
@@ -535,6 +611,34 @@ namespace Npk::Private
         return true;
     }
 
+    static SwapStore* GetNextBestStore(const SwapStore* after)
+    {
+        const size_t count = swapStoreCount.Load(sl::Acquire);
+        SwapStore* best = nullptr;
+
+        for (size_t i = 0; i < count; i++)
+        {
+            auto* store = swapStores[i];
+            if (store == nullptr)
+                continue;
+
+            if (after != nullptr)
+            {
+                if (store->priority < after->priority)
+                    continue;
+
+                if (store->priority == after->priority
+                    && store->index <= after->index)
+                    continue;
+            }
+
+            if (best == nullptr || store->priority < best->priority)
+                best = store;
+        }
+
+        return best;
+    }
+
     //NOTE: assumes `store.lock` is held.
     static void FreeSlotRun(SwapStore& store, size_t which, size_t first,
         size_t count)
@@ -543,6 +647,60 @@ namespace Npk::Private
             ClearSlot(store, which, first + i);
 
         MaybeReleaseSegment(store, which);
+    }
+
+    static NpkStatus PlaceRun(SwapStore** out, SwapOp& op, SwapBand band,
+        size_t count)
+    {
+        SwapStore* store = GetNextBestStore(nullptr);
+
+        while (store != nullptr)
+        {
+            auto result = AcquireMutex(&store->lock, sl::NoTimeout,
+                NPK_WAIT_LOCATION);
+            if (result != NpkStatus::Success)
+                return result;
+
+            size_t which = 0;
+            size_t first = 0;
+            if (!AllocSlotRun(which, first, *store, band, count))
+            {
+                ReleaseMutex(&store->lock);
+                store = GetNextBestStore(store);
+                continue;
+            }
+
+            SwapHandle handle = NoSwapHandle;
+            result = AllocSwapHandles(handle, count);
+            if (result != NpkStatus::Success)
+            {
+                FreeSlotRun(*store, which, first, count);
+                ReleaseMutex(&store->lock);
+
+                if (result == NpkStatus::LockAcquireFailed)
+                    return result;
+
+                return NpkStatus::Shortage;
+            }
+
+            auto& seg = store->segments[which];
+            for (size_t i = 0; i < count; i++)
+            {
+                const auto where = GetLocation(*store, which, first + i);
+                BindSwapLocation(handle + i, where);
+
+                seg.handles[first + i] = handle + i;
+                op.handles[i] = handle + i;
+                op.slots[i] = SlotAt(*store, which, first + i);
+            }
+
+            ReleaseMutex(&store->lock);
+            *out = store;
+
+            return NpkStatus::Success;
+        }
+
+        return NpkStatus::NotAvailable;
     }
 
     static NpkStatus LockHandleStore(SwapStore** out, SwapLocation& where,
@@ -573,6 +731,311 @@ namespace Npk::Private
             //someone else changed something, try again.
             ReleaseMutex(&store->lock);
         }
+    }
+
+    static size_t CalculateMetadataBytes(size_t pages)
+    {
+        return HwPageMetadataSize() * pages;
+    }
+
+    static void ReleaseTransferMetadata(SwapOp& op, size_t count)
+    {
+        if (!op.reserveMetadata && op.metadata != nullptr)
+            PoolFreeWired(op.metadata, CalculateMetadataBytes(count), SwapTag);
+
+        op.metadata = nullptr;
+        op.reserveMetadata = false;
+    }
+
+    static bool AllocTransferMetadata(SwapOp& op, size_t count)
+    {
+        const size_t metadataBytes = CalculateMetadataBytes(count);
+        if (metadataBytes == 0)
+            return true;
+
+        op.metadata = PoolAllocWired(metadataBytes, SwapTag);
+
+        return op.metadata != nullptr;
+    }
+
+    static NpkStatus BuildTransfer(SwapOp& op, IoType type, SwapStore& store,
+        sl::Span<PageInfo*> pages, SwapSlot firstSlot, bool allowReserve)
+    {
+        const size_t count = pages.Size();
+
+        if (!AllocTransferMetadata(op, count))
+        {
+            if (!allowReserve)
+                return NpkStatus::Shortage;
+
+            op.reserveSlot = ClaimReserveSlot(store.reserve);
+            if (op.reserveSlot == NoSwapReserveSlot)
+                return NpkStatus::Shortage;
+
+            op.metadata = GetReserveMetadata(store.reserve, op.reserveSlot);
+            op.reserveMetadata = true;
+        }
+
+        for (size_t i = 0; i < count; i++)
+            op.pages[i] = pages[i];
+
+        op.buffer = {};
+        op.buffer.type = TransferBufferType::PageList;
+        op.buffer.offset = 0;
+        op.buffer.length = count << PfnShift();
+        op.buffer.physical.pages = sl::Span<PageInfo*>(op.pages, count);
+
+        IoRequest request {};
+        request.type = type;
+        request.flags = IopFlag::Wired;
+        request.buffers = { &op.buffer, 1 };
+        request.residual = op.buffer.length;
+        request.params.readwrite.offset = StoreOffsetOf(store, firstSlot);
+        request.params.readwrite.metadata = op.metadata;
+        request.completion.data = &op.done;
+        request.completion.type = CompletionType::Condition;
+
+        NpkStatus result;
+        if (op.reserveSlot != NoSwapReserveSlot)
+        {
+            auto packetStore = GetReservePacket(store.reserve,
+                op.reserveSlot);
+            result = ResetIop(&op.packet, packetStore, store.reserve.packetSize,
+                store.io, request);
+        }
+        else
+        {
+            result = CreateIop(&op.packet, store.io, request);
+
+            if (result != NpkStatus::Success && allowReserve)
+            {
+                op.reserveSlot = ClaimReserveSlot(store.reserve);
+
+                if (op.reserveSlot != NoSwapReserveSlot)
+                {
+                    auto packetStore = GetReservePacket(store.reserve,
+                        op.reserveSlot);
+                    result = ResetIop(&op.packet, packetStore,
+                        store.reserve.packetSize, store.io, request);
+                }
+            }
+        }
+
+        if (result != NpkStatus::Success)
+        {
+            ReleaseTransferMetadata(op, count);
+
+            if (op.reserveSlot != NoSwapReserveSlot)
+            {
+                ReleaseReserveSlot(store.reserve, op.reserveSlot);
+                op.reserveSlot = NoSwapReserveSlot;
+            }
+
+            return result;
+        }
+
+        op.store = &store;
+        op.pageCount = count;
+
+        return NpkStatus::Success;
+    }
+
+    static void ReleaseTransfer(SwapOp& op)
+    {
+        if (op.packet != nullptr)
+        {
+            DestroyIop(op.packet);
+            op.packet = nullptr;
+        }
+
+        ReleaseTransferMetadata(op, op.pageCount);
+
+        if (op.reserveSlot != NoSwapReserveSlot)
+        {
+            NPK_ASSERT(op.store != nullptr);
+
+            ReleaseReserveSlot(op.store->reserve, op.reserveSlot);
+            op.reserveSlot = NoSwapReserveSlot;
+        }
+    }
+
+    static NpkStatus WaitForTransfer(SwapOp& op)
+    {
+        WaitOne(&op.done, &op.wait, sl::NoTimeout, NPK_WAIT_LOCATION);
+
+        NpkStatus outcome = NpkStatus::InternalError;
+        const auto read = ReadIopResult(&outcome, nullptr, op.packet);
+        NPK_ASSERT(read == NpkStatus::Success);
+
+        if (outcome == NpkStatus::Success)
+            return NpkStatus::Success;
+
+        Log("Swap transfer failed: %s", LogLevel::Error, StatusStr(outcome));
+
+        return NpkStatus::Aborted;
+    }
+
+    static void SaveTransferMetadata(SwapOp& op)
+    {
+        if (op.metadata == nullptr)
+            return;
+
+        const size_t stride = HwPageMetadataSize();
+        auto* base = static_cast<uint8_t*>(op.metadata);
+
+        for (size_t i = 0; i < op.pageCount; i++)
+        {
+            const Paddr paddr = LookupPagePaddr(op.pages[i]);
+
+            HwPageMetadataSave(base + (i * stride), paddr);
+        }
+    }
+
+    static void RestoreTransferMetadata(SwapOp& op)
+    {
+        if (op.metadata == nullptr)
+            return;
+
+        const size_t stride = HwPageMetadataSize();
+        const auto* base = static_cast<const uint8_t*>(op.metadata);
+
+        for (size_t i = 0; i < op.pageCount; i++)
+        {
+            const Paddr paddr = LookupPagePaddr(op.pages[i]);
+
+            HwPageMetadataRestore(paddr, base + (i * stride));
+        }
+    }
+
+    static NpkStatus StartTransfer(SwapOp& op)
+    {
+        auto result = ResetCondition(&op.done, 1);
+        NPK_ASSERT(result == NpkStatus::Success);
+
+        const auto started = StartIop(op.packet, false);
+
+        if (started != NpkStatus::Success && started != NpkStatus::Pending)
+            ReleaseTransfer(op);
+
+        return started;
+    }
+
+    static void ResetSwapOp(SwapOp& op)
+    {
+        for (size_t i = 0; i < MaxSwapClusterPages; i++)
+        {
+            op.slots[i] = 0;
+            op.handles[i] = NoSwapHandle;
+            op.generations[i] = 0;
+            op.pages[i] = nullptr;
+        }
+
+        op.packet = nullptr;
+        op.store = nullptr;
+        op.buffer = {};
+        op.metadata = nullptr;
+        op.pageCount = 0;
+
+        op.reserveSlot = NoSwapReserveSlot;
+        op.reserveMetadata = false;
+    }
+
+    static void EndClaims(SwapOp& op, size_t count, bool success)
+    {
+        for (size_t i = 0; i < count; i++)
+        {
+            const auto outcome = CompletePageWriteback(op.pages[i],
+                op.handles[i], success);
+
+            if (outcome == WritebackStatus::Released)
+                op.released |= 1u << i;
+        }
+    }
+
+    static size_t ClaimPages(SwapOp& op, sl::Span<PageInfo*> pages)
+    {
+        size_t claimed = 0;
+        while (claimed < pages.Size())
+        {
+            if (!ClaimPageForWriteback(pages[claimed]))
+                break;
+
+            op.pages[claimed] = pages[claimed];
+            claimed++;
+        }
+
+        return claimed;
+    }
+
+    static void AbandonWrite(SwapOp& op, size_t count)
+    {
+        ReleaseTransfer(op);
+        EndClaims(op, count, false);
+        ResetSwapOp(op);
+    }
+
+    static NpkStatus BeginRead(SwapOp& op, SwapSlot first,
+        sl::Span<PageInfo*> pages, bool allowReserve)
+    {
+        ResetSwapOp(op);
+
+        if (pages.Size() == 0 || pages.Size() > MaxSwapClusterPages)
+            return NpkStatus::InvalidArg;
+
+        for (size_t i = 0; i < pages.Size(); i++)
+        {
+            if (pages[i] == nullptr)
+                return NpkStatus::InvalidArg;
+        }
+
+        auto* store = StoreOfSlot(first);
+        if (store == nullptr)
+            return NpkStatus::InvalidArg;
+
+        const auto head = ExpandSlot(first);
+
+        if (head.index + pages.Size() > store->segmentPages)
+            return NpkStatus::InvalidArg;
+
+        const auto locked = AcquireMutex(&store->lock, sl::NoTimeout,
+            NPK_WAIT_LOCATION);
+        if (locked != NpkStatus::Success)
+            return locked;
+
+        bool current = true;
+        for (size_t i = 0; i < pages.Size() && current; i++)
+        {
+            const SwapSlot slot = MakeSwapSlot(store->index, head.epoch,
+                head.segment, head.index + i);
+
+            current = SlotIsLive(*store, slot);
+            op.slots[i] = slot;
+        }
+
+        ReleaseMutex(&store->lock);
+
+        if (!current)
+        {
+            ResetSwapOp(op);
+
+            return NpkStatus::NotFound;
+        }
+
+        auto result = BuildTransfer(op, IoType::Read, *store, pages, first,
+            allowReserve);
+
+        if (result != NpkStatus::Success)
+        {
+            ResetSwapOp(op);
+
+            return result;
+        }
+
+        const auto started = StartTransfer(op);
+        if (started != NpkStatus::Success && started != NpkStatus::Pending)
+            ResetSwapOp(op);
+
+        return started;
     }
 
     NpkStatus CleanupAndFreeSwapHandle(SwapHandle handle)
@@ -742,5 +1205,233 @@ namespace Npk::Private
         }
 
         return sl::Max<size_t>(limit, 1);
+    }
+
+    NpkStatus BeginSwapWrite(SwapOp& op, sl::Span<PageInfo*> pages,
+        SwapWeight weight)
+    {
+        ResetSwapOp(op);
+        op.released = 0;
+
+        if (pages.Size() == 0)
+            return NpkStatus::InvalidArg;
+        if (pages.Size() > MaxSwapClusterPages)
+            return NpkStatus::InvalidArg;
+
+        for (size_t i = 0; i < pages.Size(); i++)
+        {
+            if (pages[i] == nullptr)
+                return NpkStatus::InvalidArg;
+        }
+
+        if (!SwapAvailable())
+            return NpkStatus::NotAvailable;
+
+        const size_t claimed = ClaimPages(op, pages);
+        if (claimed == 0)
+            return NpkStatus::Busy;
+
+        const auto band = GetSwapBand(weight);
+        SwapStore* store = nullptr;
+        const auto placed = PlaceRun(&store, op, band, claimed);
+        if (placed != NpkStatus::Success)
+        {
+            EndClaims(op, claimed, false);
+            ResetSwapOp(op);
+
+            return placed;
+        }
+
+        const auto claimedPages = pages.Subspan(0, claimed);
+        auto result = BuildTransfer(op, IoType::Write, *store, claimedPages,
+            op.slots[0], true);
+        if (result != NpkStatus::Success)
+        {
+            AbandonWrite(op, claimed);
+
+            return result;
+        }
+
+        SaveTransferMetadata(op);
+
+        const auto started = StartTransfer(op);
+        if (started != NpkStatus::Success && started != NpkStatus::Pending)
+        {
+            EndClaims(op, claimed, false);
+            ResetSwapOp(op);
+        }
+
+        return started;
+    }
+
+    size_t GetSwapOpPageCount(const SwapOp& op)
+    {
+        return op.pageCount;
+    }
+
+    bool IsSwapOpReleased(const SwapOp& op, size_t index)
+    {
+        static_assert(MaxSwapClusterPages <= sizeof(op.released) * 8);
+
+        return (op.released & (1u << index)) != 0;
+    }
+
+    NpkStatus EndSwapWrite(SwapOp& op)
+    {
+        if (op.packet == nullptr)
+            return NpkStatus::InvalidArg;
+
+        const size_t count = op.pageCount;
+        const auto result = WaitForTransfer(op);
+
+        ReleaseTransfer(op);
+
+        EndClaims(op, count, result == NpkStatus::Success);
+        ResetSwapOp(op);
+
+        return result;
+    }
+
+    NpkStatus BeginSwapRead(SwapOp& op, sl::Span<const SwapHandle> handles,
+        sl::Span<PageInfo*> pages)
+    {
+        ResetSwapOp(op);
+
+        const size_t want = handles.Size();
+        if (want == 0)
+            return NpkStatus::InvalidArg;
+        if (want > MaxSwapClusterPages)
+            return NpkStatus::InvalidArg;
+        if (pages.Size() < want)
+            return NpkStatus::InvalidArg;
+
+        for (size_t i = 0; i < want; i++)
+        {
+            if (pages[i] == nullptr)
+                return NpkStatus::InvalidArg;
+        }
+
+        SwapStore* store = nullptr;
+        SwapLocation first;
+        size_t generation;
+        const auto locked = LockHandleStore(&store, first, generation,
+            handles[0]);
+        if (locked != NpkStatus::Success)
+            return locked;
+
+        size_t count = 0;
+        for (; count < want; count++)
+        {
+            SwapLocation where = first;
+            if (count != 0)
+            {
+                const bool located = TryGetSwapLocation(where, generation,
+                    handles[count], static_cast<uint32_t>(store->index));
+                if (!located || where.offset != first.offset + count)
+                    break;
+
+                const size_t segment = LocationSegment(*store, where);
+                if (segment != LocationSegment(*store, first))
+                    break;
+            }
+
+            op.handles[count] = handles[count];
+            op.generations[count] = generation;
+            op.pages[count] = pages[count];
+            op.slots[count] = GetSlotForLocation(*store, where);
+        }
+        ReleaseMutex(&store->lock);
+
+        const auto span = sl::Span<PageInfo*>(pages.Begin(), count);
+
+        auto result = BuildTransfer(op, IoType::Read, *store, span,
+            op.slots[0], true);
+        if (result != NpkStatus::Success)
+        {
+            ResetSwapOp(op);
+
+            return result;
+        }
+
+        const auto started = StartTransfer(op);
+        if (started != NpkStatus::Success && started != NpkStatus::Pending)
+            ResetSwapOp(op);
+
+        return started;
+    }
+
+    NpkStatus EndSwapRead(SwapOp& op)
+    {
+        if (op.packet == nullptr)
+            return NpkStatus::InvalidArg;
+
+        auto result = WaitForTransfer(op);
+        if (result == NpkStatus::Success)
+            RestoreTransferMetadata(op);
+        ReleaseTransfer(op);
+
+        SwapHandle handles[MaxSwapClusterPages];
+        size_t generations[MaxSwapClusterPages];
+        PageInfo* pages[MaxSwapClusterPages];
+
+        const size_t count = op.pageCount;
+        for (size_t i = 0; i < count; i++)
+        {
+            handles[i] = op.handles[i];
+            generations[i] = op.generations[i];
+            pages[i] = op.pages[i];
+        }
+        ResetSwapOp(op);
+
+        for (size_t i = 0; i < count && result == NpkStatus::Success; i++)
+        {
+            while (true)
+            {
+                size_t now;
+                const auto state = SnapshotHandleState(&now, handles[i]);
+                if (now == generations[i] || state != SwapHandleState::Backed)
+                    break;
+
+                SwapStore* store = nullptr;
+                SwapLocation where;
+                const auto locked = LockHandleStore(&store, where, now,
+                    handles[i]);
+                if (locked == NpkStatus::NotFound)
+                    break;
+                if (locked != NpkStatus::Success)
+                {
+                    result = locked;
+                    break;
+                }
+
+                const SwapSlot slot = GetSlotForLocation(*store, where);
+                ReleaseMutex(&store->lock);
+                generations[i] = now;
+
+                const auto one = sl::Span<PageInfo*>(&pages[i], 1);
+                const auto begun = BeginRead(op, slot, one, true);
+                if (begun == NpkStatus::NotFound)
+                    continue; //moved or freed again, check the handle again.
+                if (begun != NpkStatus::Success && begun != NpkStatus::Pending)
+                {
+                    result = begun;
+                    break;
+                }
+
+                const auto reread = WaitForTransfer(op);
+                if (reread == NpkStatus::Success)
+                    RestoreTransferMetadata(op);
+                ReleaseTransfer(op);
+                ResetSwapOp(op);
+
+                if (reread != NpkStatus::Success)
+                {
+                    result = reread;
+                    break;
+                }
+            }
+        }
+
+        return result;
     }
 }

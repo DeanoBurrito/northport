@@ -1614,6 +1614,81 @@ namespace Npk::Private
         FreeHandle(dead);
     }
 
+    bool ClaimPageForWriteback(PageInfo* page)
+    {
+        auto section = RcuReadLock();
+
+        OwnerView owner;
+        if (!LockOwnerSlot(owner, page))
+        {
+            RcuReadUnlock(section);
+
+            return false;
+        }
+
+        const bool claimed = BookOwnerSwapBacked(owner.book, owner.cell)
+            && page->pins == 0
+            && !PageHasFlag(page, PageVmFlag::Busy)
+            && !PageHasFlag(page, PageVmFlag::Clean);
+
+        if (claimed)
+        {
+            PageSetFlag(page, PageVmFlag::Busy);
+            PageClearFlag(page, PageVmFlag::Redirtied);
+        }
+
+        UnlockOwnerSlot(owner);
+        RcuReadUnlock(section);
+
+        return claimed;
+    }
+
+    WritebackStatus CompletePageWriteback(PageInfo* page, SwapHandle handle,
+        bool success)
+    {
+        NPK_ASSERT(handle != NoSwapHandle || !success);
+
+        auto outcome = WritebackStatus::Released;
+        auto section = RcuReadLock();
+
+        OwnerView owner;
+        if (LockOwnerSlot(owner, page))
+        {
+            NPK_ASSERT(PageHasFlag(page, PageVmFlag::Busy));
+
+            outcome = WritebackStatus::Revoked;
+            const bool redirtied = PageHasFlag(page, PageVmFlag::Redirtied);
+
+            if (success && !redirtied)
+            {
+                const bool moved = TransitionSwapHandle(handle,
+                    SwapHandleState::Writing, SwapHandleState::Resident);
+                NPK_ASSERT(moved);
+                NPK_ASSERT(page->swapHandle == NoSwapHandle);
+
+                page->swapHandle = handle;
+                PageSetFlag(page, PageVmFlag::Clean);
+                outcome = WritebackStatus::Published;
+            }
+
+            PageClearFlag(page, PageVmFlag::Busy);
+            PageClearFlag(page, PageVmFlag::Redirtied);
+            UnlockOwnerSlot(owner);
+        }
+
+        RcuReadUnlock(section);
+
+        if (outcome != WritebackStatus::Published)
+            FreeHandle(handle);
+        if (outcome == WritebackStatus::Released)
+        {
+            PageClearFlag(page, PageVmFlag::Busy);
+            PageClearFlag(page, PageVmFlag::Redirtied);
+        }
+
+        return outcome;
+    }
+
     void BookRemoveRange(BookSpan span, BookPageSink sink, void* arg)
     {
         Book& book = *span.book;

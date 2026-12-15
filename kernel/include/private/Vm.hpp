@@ -727,6 +727,13 @@ namespace Npk::Private
         uint32_t sharers;
     };
 
+    enum class WritebackStatus
+    {
+        Published, //the page is now clean and holds the handle.
+        Revoked, //io failed or page was dirtied, handle is freed.
+        Released, //page should be freed and handle is freed.
+    };
+
     /* Callback prototype: run per-page after a removal, at passive IPL with
      * the book's mutex still held in exclusive mode.
      * The page has no owner and no pins, and holds no additional resources.
@@ -802,6 +809,31 @@ namespace Npk::Private
          * of pages in a store that are allocated/freed together.
          */
         size_t segmentPages;
+    };
+
+    /* Container for state of a swap operation. It wraps an `IoPacket` and is
+     * therefore naturally async.
+     */
+    struct SwapOp
+    {
+        Iop* packet;
+        SwapStore* store;
+        TransferBuffer buffer;
+        void* metadata; //`HwPageMetadataSize()` per page, or null.
+        size_t pageCount;
+
+        size_t reserveSlot; //whether this op came from a reserved slot.
+        bool reserveMetadata; //whether metadata came from the reserve pool.
+
+        uint32_t released; //pages released to the writeback, caller must free.
+
+        SwapSlot slots[MaxSwapClusterPages]; //what is being moved by the op
+        SwapHandle handles[MaxSwapClusterPages]; //one per slot
+        size_t generations[MaxSwapClusterPages]; //one per handle
+        PageInfo* pages[MaxSwapClusterPages]; //pages referenced by `buffer`.
+
+        Condition done;
+        WaitEntry wait;
     };
 
     enum class TrimPressure
@@ -1145,6 +1177,17 @@ namespace Npk::Private
     void BookSettleSweep(Book& book, PageInfo* page, bool dirtied,
         bool forget);
 
+    /* No locks needed, page must be unpinned, dirty and not already busy.
+     * Returns success.
+     */
+    bool ClaimPageForWriteback(PageInfo* page);
+
+    /* Completes a writeback claim for a page that was started with
+     * `ClaimPageForWriteback()`, whether or not it succeeded.
+     */
+    WritebackStatus CompletePageWriteback(PageInfo* page, SwapHandle handle,
+        bool success);
+
     /* Must hold the book's mutex in exclusive mode. This function removes
      * the entries of `span`, calling `sink` on each page (see that type for
      * its exact environment).
@@ -1266,6 +1309,51 @@ namespace Npk::Private
      * from attached stores. Always > 0 and <= MaxSwapClusterPages.
      */
     size_t GetSwapClusterLimit();
+
+    /* Starts writing out the longest run of `pages` that can be claimed. Each
+     * page must be valid, but not all may be consumed by a single write op.
+     * Use `GetSwapOpPageCount()` to determine how many pages were claimed.
+     *
+     * The caller of this function must ensure `EndSwapWrite()` is eventually
+     * called on `op`for a `Success` or `Pending` status. On other statuses
+     * the end function mustn't be called.
+     *
+     * The swap weight is advisory, and indicates how soon the caller expects to
+     * want the pages read back.
+     */
+    NpkStatus BeginSwapWrite(SwapOp& op, sl::Span<PageInfo*> pages,
+        SwapWeight weight);
+
+    /* Returns how many pages a started op covers.
+     */
+    size_t GetSwapOpPageCount(const SwapOp& op);
+
+    /* Inspects `op` after calling `EndSwapWrite()` or after it failed to start.
+     * Returns whether the page at `index` was released and should be freed by
+     * the caller.
+     */
+    bool IsSwapOpReleased(const SwapOp& op, size_t index);
+
+    /* Ends a write op. Each page claimed by `BeginSwapWrite()` has its handle
+     * processed (published if page is still clean, freed if dirtied in the
+     * meantime).
+     */
+    NpkStatus EndSwapWrite(SwapOp& op);
+
+    /* Begins reading the longest consecutive prefix of `handles` into `pages`.
+     * The length used is available via `GetSwapOpPageCount()`.
+     * Handles must be held by a book's tombstone.
+     * Returns `Success` or `Pending` if the op started successfully, and a call
+     * to `EndSwapRead()` is owed. Other return values indicate an error.
+     */
+    NpkStatus BeginSwapRead(SwapOp& op, sl::Span<const SwapHandle> handles,
+        sl::Span<PageInfo*> pages);
+
+    /* Ends a read op. Ensures each page was read from it's latest handle
+     * (and therefore the page holds current data), that each page's metadata
+     * is restored.
+     */
+    NpkStatus EndSwapRead(SwapOp& op);
 
     LiveListHead& GetLiveListHead(SystemDomain& dom, LiveList which);
     //NOTE: assumes `dom.liveLists.lock` is held
