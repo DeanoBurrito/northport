@@ -927,6 +927,131 @@ namespace Npk::Private
         RcuReadUnlock(section);
     }
 
+    NpkStatus BeginSwapIn(BookFill** out, BookSpan span)
+    {
+        const size_t offset = span.begin;
+        const size_t count = span.end - span.begin;
+
+        NPK_ASSERT(count != 0 && count <= BookFillLimit);
+        NPK_ASSERT(span.book->backing == BookBacking::Swap);
+
+        auto& book = *span.book;
+        BookFill* fill = AllocFill(offset);
+        if (fill == nullptr)
+            return NpkStatus::Shortage;
+
+        const BookEntry marker = MakeBookEntry(fill);
+        auto section = RcuReadLock();
+
+        SlotCursor cursor {};
+        SwapHandle previous = NoSwapHandle;
+        for (size_t i = 0; i < count; i++)
+        {
+            BookSlot* slot = CursorAt(cursor, book, offset + i);
+            if (slot == nullptr)
+                break;
+
+            const BookEntry value = LockBookEntry(*slot, true);
+            if (value == 0)
+                break;
+
+            const SwapHandle handle = BookEntrySwap(value);
+            const bool follows = i == 0 || handle == previous + 1;
+            if (handle == NoSwapHandle || !follows)
+            {
+                UnlockBookEntry(*slot, value);
+                break;
+            }
+
+            fill->handles[i] = handle;
+            fill->count = i + 1;
+            previous = handle;
+
+            UnlockBookEntry(*slot, marker);
+        }
+        RcuReadUnlock(section);
+
+        if (fill->count == 0)
+        {
+            FinishFill(fill);
+
+            return NpkStatus::NotFound;
+        }
+
+        *out = fill;
+
+        return NpkStatus::Success;
+    }
+
+    uint32_t EndSwapIn(bool& held, Book& book, BookFill* fill,
+        sl::Span<PageInfo*> pages, uint32_t read)
+    {
+        NPK_ASSERT(pages.Size() == fill->count);
+
+        held = false;
+        uint32_t published = 0;
+        const BookEntry marker = MakeBookEntry(fill);
+
+        auto section = RcuReadLock();
+
+        SlotCursor cursor {};
+        for (size_t i = 0; i < fill->count; i++)
+        {
+            BookEntry value = 0;
+            BookSlot* slot = CursorAt(cursor, book, fill->first + i);
+            if (slot != nullptr)
+                value = LockBookEntry(*slot, true);
+            if (value != marker)
+            {
+                //a remover emptied it and owns the handle
+                if (value != 0)
+                    UnlockBookEntry(*slot, value);
+
+                continue;
+            }
+
+            if (i == 0)
+                held = true;
+
+            const SwapHandle handle = fill->handles[i];
+            if ((read & (1u << i)) == 0)
+            {
+                UnlockBookEntry(*slot, MakeBookEntry(handle));
+                continue;
+            }
+
+            PageInfo* page = pages[i];
+            uint16_t pins = 0;
+            if (i == 0)
+                pins = 1;
+
+            ResetBookPage(page, book, fill->first + i, handle, pins);
+            if (i != 0)
+                PageSetFlag(page, PageVmFlag::ReadAhead);
+
+            const bool moved = TransitionSwapHandle(handle,
+                SwapHandleState::Backed, SwapHandleState::Resident);
+            NPK_ASSERT(moved);
+
+            UnlockBookEntry(*slot, MakeBookEntry(page));
+            published |= 1u << i;
+        }
+
+        RcuReadUnlock(section);
+        NoteReadaheadIssued(book, sl::PopCount(published & ~1u));
+
+        for (size_t i = 0; i < fill->count; i++)
+        {
+            if ((published & (1u << i)) != 0 || pages[i] == nullptr)
+                continue;
+            FreeUnpublished(pages[i]);
+        }
+
+        FinishFill(fill);
+
+        return published;
+    }
+
     NpkStatus BookBeginFill(BookFill** out, BookSpan span, size_t mainIndex)
     {
         Book& book = *span.book;
@@ -1182,6 +1307,41 @@ namespace Npk::Private
         return sl::Min(score, ReadaheadScoreFull);
     }
 
+    size_t GetSwapInWindow(Book& book, size_t index, size_t max)
+    {
+        auto& ra = book.readahead;
+        const size_t hits = ra.swapHits.Exchange(0, sl::Relaxed);
+        const size_t last = ra.lastSwapPlusOne.Load(sl::Relaxed);
+
+        size_t pages = hits + 2;
+        if (hits == 0)
+        {
+            const bool adjacent = last != 0
+                && (index == last || index + 2 == last);
+            if (!adjacent)
+                pages = 1;
+        }
+        else
+        {
+            size_t rounded = 4;
+            while (rounded < pages)
+                rounded <<= 1;
+            pages = rounded;
+        }
+
+        const size_t floor = ra.swapWindow.Load(sl::Relaxed) / 2;
+        pages = sl::Min(pages, max);
+        pages = sl::Max(pages, sl::Min(floor, max));
+        pages = sl::Max<size_t>(pages, 1);
+
+        if (hits == 0)
+            ra.lastSwapPlusOne.Store(static_cast<uint32_t>(index + 1),
+                sl::Relaxed);
+        ra.swapWindow.Store(static_cast<uint16_t>(pages), sl::Relaxed);
+
+        return pages;
+    }
+
     bool BookTryRefCell(AnonCell* cell)
     {
         while (true)
@@ -1267,6 +1427,77 @@ namespace Npk::Private
             BookTryUnpromote(book, offset, cell, old);
 
         return outcome;
+    }
+
+    NpkStatus BeginCellSwapIn(BookFill** out, AnonCell* cell)
+    {
+        BookFill* fill = AllocFill(0);
+        if (fill == nullptr)
+            return NpkStatus::Shortage;
+
+        auto section = RcuReadLock();
+        const BookEntry value = LockBookEntry(cell->word, true);
+
+        const SwapHandle handle = BookEntrySwap(value);
+        if (handle != NoSwapHandle)
+        {
+            fill->handles[0] = handle;
+            fill->count = 1;
+
+            UnlockBookEntry(cell->word, MakeBookEntry(fill));
+        }
+        else if (value != 0)
+            UnlockBookEntry(cell->word, value);
+        RcuReadUnlock(section);
+
+        if (fill->count == 0)
+        {
+            FinishFill(fill);
+
+            return NpkStatus::NotFound;
+        }
+
+        *out = fill;
+
+        return NpkStatus::Success;
+    }
+
+    bool EndCellSwapIn(AnonCell* cell, BookFill* fill, PageInfo* page,
+        bool read)
+    {
+        bool published = false;
+
+        auto section = RcuReadLock();
+        const BookEntry value = LockBookEntry(cell->word, true);
+
+        if (value == MakeBookEntry(fill))
+        {
+            const SwapHandle handle = fill->handles[0];
+
+            if (read && page != nullptr)
+            {
+                ResetCellPage(page, cell, handle, 0);
+
+                const bool moved = TransitionSwapHandle(handle,
+                    SwapHandleState::Backed, SwapHandleState::Resident);
+                NPK_ASSERT(moved);
+
+                UnlockBookEntry(cell->word, MakeBookEntry(page));
+                published = true;
+            }
+            else
+                UnlockBookEntry(cell->word, MakeBookEntry(handle));
+        }
+        else if (value != 0)
+            UnlockBookEntry(cell->word, value);
+        RcuReadUnlock(section);
+
+        if (!published && page != nullptr)
+            FreeUnpublished(page);
+
+        FinishFill(fill);
+
+        return published;
     }
 
     NpkStatus BookPromote(BookSpan& span, size_t first, Book& to,

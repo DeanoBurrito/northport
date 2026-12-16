@@ -1073,6 +1073,28 @@ namespace Npk::Private
      */
     void BookUnpin(PageInfo* page);
 
+    /* Claims as many pages as it can from the start of `span`. On success the
+     * handles of `fill` are populated one per claimed page. The caller should
+     * eventually call `EndSwapIn()` on the same fill if success is returned.
+     * If `NotFound` is returned, the span's entries were not found as paged
+     * out during this call (caller should look them up again).
+     */
+    NpkStatus BeginSwapIn(BookFill** out, BookSpan span);
+
+    /* For each bit set in `read`, the corresponding entry in `pages` is
+     * published in the book offset by `fill.first`. Entries with cleared bits
+     * in `read` gets its handle back.
+     * Published pages hold their handle still and have a clean status.
+     * The main page (`pages[0]`) has an additional pin for the caller, other 
+     * pages do not and are given `ReadAhead` flags.
+     * Unpublished pages are freed by this function.
+     * This function wakes any waiters on the fill struct.
+     *
+     * Returns a bitmask of the published pages (set = published).
+     */
+    uint32_t EndSwapIn(bool& held, Book& book, BookFill* fill,
+        sl::Span<PageInfo*> pages, uint32_t read);
+
     /* Allocates a new `struct BookFill` and places it as a claim on slots
      * `span`. Slots are acquired and linked to the fill struct starting at
      * `span.begin + mainIndex`, so low system memory only limits how much we
@@ -1114,6 +1136,11 @@ namespace Npk::Private
      */
     size_t BookReadaheadScore(const Book& book);
 
+    /* Returns the number of pages swap-in should attempt for book:index,
+     * with a limit of `max`.
+     */
+    size_t GetSwapInWindow(Book& book, size_t index, size_t max);
+
     /* Attempts to take a reference on `cell`, called inside an rcu read
      * section. Returns whether ref was acquired or not.
      */
@@ -1129,6 +1156,16 @@ namespace Npk::Private
      */
     BookBreak BreakCowOnBookCell(Book& book, size_t offset, AnonCell* cell,
         PageInfo* old, PageInfo* fresh);
+
+    /* Like BeginSwapIn() but for a cell.
+     */
+    NpkStatus BeginCellSwapIn(BookFill** out, AnonCell* cell);
+
+    /* Similar to `EndPageIn()` but for a single cell. The page is publishes
+     * with no additional reference for the caller.
+     */
+    bool EndCellSwapIn(AnonCell* cell, BookFill* fill, PageInfo* page,
+        bool read);
 
     /* Promotes the entries of `from` to `to`, where entry `i` becomes
      * `i - first`. Pages and handles become cells shared by both books,
@@ -1433,6 +1470,12 @@ namespace Npk::Private
      * No ranges may be attached to `src`.
      */
     void DestroySource(VmSource& src, EbrCallback freeNow);
+
+    /* Attempts to page-in `book:index` of a swap backed book, `count` is the
+     * readahead limit. If successful, `*out` is pinned.
+     */
+    NpkStatus SwapInBookEntry(PageInfo** out, Book& book, size_t index,
+        size_t count);
 
     /* Attempts to pin `out.Size()` pages from `src:base`. The return value
      * represents `mainIndex`, which is an offset from `base`, and on failure

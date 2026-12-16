@@ -84,6 +84,7 @@ namespace Npk::Private
 
             bool wanted[MaxSourceClusterPages] {};
             BookFill* theirs = nullptr;
+            bool swapped = false;
 
             //first pass, extract what the book has for each wanted page.
             for (size_t i = 0; i < count; i++)
@@ -106,6 +107,28 @@ namespace Npk::Private
                     theirs = found.fill;
                 else if (kind == BookFindResult::Filling)
                     BookLeaveFill(found.fill); //read-ahead: never wait on it
+                else if (kind == BookFindResult::Swapped && i == mainIndex)
+                    swapped = true;
+            }
+
+            if (swapped)
+            {
+                //main page is swapped out, read it in.
+
+                UnpinAll(out);
+
+                PageInfo* page;
+                const auto result = SwapInBookEntry(&page, book,
+                    base + mainIndex,
+                    GetReadaheadWindowFor(book, base + mainIndex));
+                if (result == NpkStatus::Retry)
+                    continue;
+                if (result != NpkStatus::Success)
+                    return result;
+
+                out[mainIndex] = page;
+
+                return NpkStatus::Success;
             }
 
             if (theirs != nullptr)
@@ -495,6 +518,81 @@ namespace Npk::Private
     void DestroySource(VmSource& src, EbrCallback freeNow)
     {
         EmptyAndRetireBook(src.book, freeNow);
+    }
+
+    NpkStatus SwapInBookEntry(PageInfo** out, Book& book, size_t index,
+        size_t count)
+    {
+        if (index >= BookPageLimit)
+            return NpkStatus::InvalidArg;
+        if (count == 0 || count > MaxSwapClusterPages)
+            return NpkStatus::InvalidArg;
+
+        count = sl::Min<size_t>(count, BookPageLimit - index);
+
+        BookFill* fill;
+        auto result = BeginSwapIn(&fill,
+            MakeBookSpan(book, index, index + count));
+        if (result == NpkStatus::NotFound)
+            return NpkStatus::Retry;
+        if (result != NpkStatus::Success)
+            return result;
+
+        PageInfo* pages[MaxSwapClusterPages] {};
+        size_t allocated = 0;
+        while (allocated < fill->count)
+        {
+            pages[allocated] = AllocPage(true);
+            if (pages[allocated] == nullptr)
+                break;
+            allocated++;
+        }
+
+        uint32_t read = 0;
+        result = NpkStatus::Shortage;
+        if (allocated != 0)
+        {
+            SwapOp op {};
+            const auto handles = sl::Span<const SwapHandle>(fill->handles,
+                allocated);
+            result = BeginSwapRead(op, handles, { pages, allocated });
+
+            const size_t started = GetSwapOpPageCount(op);
+            if (result == NpkStatus::Success || result == NpkStatus::Pending)
+                result = EndSwapRead(op);
+            if (result == NpkStatus::Success)
+                read = (1u << started) - 1;
+        }
+
+        bool held;
+        const size_t claimed = fill->count;
+        const auto span = sl::Span<PageInfo*>(pages, claimed);
+        const uint32_t published = EndSwapIn(held, book, fill, span, read);
+
+        for (size_t i = 0; i < claimed; i++)
+        {
+            if ((published & (1u << i)) != 0)
+                TrackPage(pages[i]);
+        }
+
+        if (!held)
+            return NpkStatus::Retry;
+
+        if (result == NpkStatus::NotFound)
+        {
+            Log("A swap-backed book page (%p:%zu) has a handle with no location"
+                ": its contents are lost.", LogLevel::Error, &book, index);
+
+            return NpkStatus::InternalError;
+        }
+        if (result != NpkStatus::Success)
+            return result;
+
+        //held and read, the main page was published.
+        NPK_ASSERT((published & 1) != 0);
+        *out = pages[0];
+
+        return NpkStatus::Success;
     }
 
     NpkStatus SourcePinCluster(VmSource& src, sl::Span<PageInfo*> out,

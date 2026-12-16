@@ -300,7 +300,7 @@ namespace Npk::Private
     static NpkStatus SwapInCell(AnonCell* cell)
     {
         BookFill* fill;
-        auto result = BookBeginCellSwapIn(&fill, cell);
+        auto result = BeginCellSwapIn(&fill, cell);
 
         if (result == NpkStatus::NotFound)
             return NpkStatus::Retry;
@@ -319,7 +319,7 @@ namespace Npk::Private
         }
 
         const bool hasSuccess = result == NpkStatus::Success;
-        if (BookEndCellSwapIn(cell, fill, page, hasSuccess))
+        if (EndCellSwapIn(cell, fill, page, hasSuccess))
             TrackPage(page);
 
         if (result == NpkStatus::NotFound)
@@ -1021,7 +1021,7 @@ namespace Npk::Private
         if (MemoryIsLow())
             return 1;
 
-        return BookSwapWindow(book, index, GetReadaheadPageCount());
+        return GetSwapInWindow(book, index, GetReadaheadPageCount());
     }
 }
 
