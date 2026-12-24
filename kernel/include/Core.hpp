@@ -1872,6 +1872,7 @@ namespace Npk
      * waiters are immediately satisfied until the condition is reset again.
      * Returns `Busy` if the waitable is currently held as a mutex or sxmutex
      * and cannot safely be repurposed.
+     * The reset includes a full atomic fence.
      */
     NpkStatus ResetCondition(Condition* what, size_t tickets);
 
@@ -1901,11 +1902,10 @@ namespace Npk
     NpkStatus ResetSxMutex(SxMutex* what);
 
     /* Can be called from any IPL. Decrements the ticket count of `what` by
-     * `count`. If this brings the count to exactly zero, all waiting threads
-     * are woken and future waits will be satisfied immediately until the
-     * condition is reset. If the subtraction does not reach zero, no threads
-     * are woken; callers must signal the condition exactly as many times as
-     * required to exhaust the ticket count set at reset.
+     * `count`, stopping at zero. If this brings the count to zero, all waiting
+     * threads are woken and future waits will be satisfied immediately until
+     * the condition is reset. If the ticket count stays above zero, no threads
+     * are woken. Once at zero, further signals do nothing.
      */
     void SetCondition(Condition* what, size_t count = 1);
 
@@ -1937,6 +1937,13 @@ namespace Npk
      * waiting thread, which will then compete to acquire it.
      */
     void ReleaseMutex(Mutex* mutex);
+
+    /* Returns whether `mutex` is held by the current thread, as a best effort.
+     * It will only be wrong in the safe direction: `true` is reliable, `false`
+     * is not.
+     * Safe at any IPL.
+     */
+    bool MutexHeldByCaller(Mutex* mutex);
 
     /* Must be called from passive IPL. Acquires `mutex` for shared access.
      * Multiple threads may hold an sxmutex shared simultaneously. Blocks if

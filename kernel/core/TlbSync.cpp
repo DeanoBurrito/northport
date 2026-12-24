@@ -32,7 +32,7 @@ namespace Npk
         size_t pageCount;
         TlbSyncBlock* owner;
     };
-    static_assert(offsetof(DeferredFreeList, item) == 0);
+    SL_ASSERT_OFFSET(DeferredFreeList, item, 0);
 
     using DeferredFreePageList = sl::FwdList<DeferredFreeList,
         &DeferredFreeList::queueHook>;
@@ -136,7 +136,9 @@ namespace Npk
         FreePageList(list->pages);
 
         owner.reclaimLock.Lock();
-        list->pages.Splice(owner.reclaimAccum);
+        const auto success = list->pages.Splice(owner.reclaimAccum);
+        NPK_ASSERT(success);
+
         const size_t reparked = owner.reclaimAccumCount;
         owner.reclaimAccumCount = 0;
 
@@ -536,14 +538,18 @@ namespace Npk
         localTlb.reclaimLock.Lock();
         if (localTlb.reclaimList.Empty())
         {
-            localTlb.reclaimAccum.Splice(pages);
+            const auto success = localTlb.reclaimAccum.Splice(pages);
+            NPK_ASSERT(success);
+
             localTlb.reclaimAccumCount += newPages;
         }
         else
         {
             list = localTlb.reclaimList.PopFront();
 
-            list->pages.Splice(localTlb.reclaimAccum);
+            const auto success = list->pages.Splice(localTlb.reclaimAccum);
+            NPK_ASSERT(success);
+
             accumPages = localTlb.reclaimAccumCount;
             localTlb.reclaimAccumCount = 0;
         }
@@ -556,14 +562,52 @@ namespace Npk
         if (list == nullptr)
             return;
 
-        list->pages.Splice(pages);
+        const auto success = list->pages.Splice(pages);
+        NPK_ASSERT(success);
         list->pageCount = accumPages + newPages;
 
         SubmitDeferredFree(list);
     }
 
+    static void TlbSyncCallTrampoline(EbrItem* item)
+    {
+        auto* self = reinterpret_cast<TlbSyncItem*>(item);
+
+        if (self->callback(self))
+            TlbSyncCall(self);
+    }
+
+    void TlbSyncCall(TlbSyncItem* item)
+    {
+        NPK_ASSERT(item != nullptr);
+        NPK_ASSERT(item->callback != nullptr);
+        AssertIpl(Ipl::Passive);
+
+        if (broadcastTlbs)
+        {
+            do
+                HwSyncTlbs();
+            while (item->callback(item));
+
+            return;
+        }
+
+        NPK_ASSERT(!syncBlocks.Empty());
+        item->item.callback = TlbSyncCallTrampoline;
+
+        const auto prevIpl = RaiseIpl(Ipl::Dpc);
+        const auto result = EbrCall(MySystemDomain().tlb, MyRelativeCoreId(),
+            &item->item);
+        LowerIpl(prevIpl);
+
+        if (result != NpkStatus::Success)
+            NPK_UNEXPECTED_STATUS(result, LogLevel::Error);
+    }
+
     void TlbSyncWait()
     {
+        AssertIpl(Ipl::Passive);
+
         if (broadcastTlbs)
             return HwSyncTlbs();
 
