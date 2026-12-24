@@ -753,6 +753,7 @@ namespace Npk::Private
         Writing, //writing in progress
         Resident, //bytes in memory, clean status
         Backed, //bytes not in memory
+        Discarded, //bytes in memory, backing was dropped
     };
 
     struct SwapLocation
@@ -765,6 +766,13 @@ namespace Npk::Private
     {
         sl::Atomic<uint32_t> state;
         sl::Atomic<uint32_t> offset; //protected by the store's lock
+    };
+
+    enum class SwapRelocateVerdict
+    {
+        Skip, //in flight (writing), dont touch it.
+        Discarded, //resident -> discarded, should free the old slot.
+        Move, //data needs to be copied and then published to the SwapLocation.
     };
 
     /* Internal representation of a swap store location, encoded for brevity.
@@ -1317,6 +1325,21 @@ namespace Npk::Private
      */
     void BindSwapLocation(SwapHandle handle, const SwapLocation& where);
 
+    /* Must hold the store lock of `handle`.
+     * Returns whether a handle can be relocated or not, and prepares a resident
+     * handle by setting its state to discarded.
+     */
+    SwapRelocateVerdict ScanHandleForRelocation(SwapHandle handle);
+
+    /* Tries to bind `handle` to `to`, only if it is still bound to `from`.
+     * Must hold the lock of any stores involved, and `from` must not be
+     * re-bound while this function runs. If the bind fails, `to` is unused and
+     * must be freed by the caller.
+     * Returns success or not.
+     */
+    bool PublishRelocatedHandle(SwapHandle handle, const SwapLocation& from,
+        const SwapLocation& to);
+
     /* Frees and releases resources associated with the swap handle (its
      * referenced location) and then frees the handle.
      * Must be called at passive IPL without the store's lock held.
@@ -1391,6 +1414,17 @@ namespace Npk::Private
      * is restored.
      */
     NpkStatus EndSwapRead(SwapOp& op);
+
+    /* Attempts to relocate one segment of `store`, `moved` is set to how many
+     * pages were moved regardless of the returned status.
+     */
+    NpkStatus RelocateSwapSegment(size_t& moved, SwapStore& store);
+
+    /* Attempts a relocation pass on any registered stores, `moved` is the
+     * accumulated page count of all relocations.
+     * Returns the first failure, or success if all stores were happy.
+     */
+    NpkStatus RelocateSwapStores(size_t& moved);
 
     LiveListHead& GetLiveListHead(SystemDomain& dom, LiveList which);
     //NOTE: assumes `dom.liveLists.lock` is held

@@ -84,9 +84,12 @@ namespace Npk::Private
         size_t liveCount;
         size_t epoch; //bumped at open, brands slots to that open.
 
+        size_t closedAt; //owning store's `closeEpoch` when segment closed.
         SwapBand band;
         bool open;
         bool present;
+        bool relocating;
+        bool relocateStuck;
     };
 
     struct SwapReserve
@@ -122,12 +125,32 @@ namespace Npk::Private
         uint32_t freeTail;
         uint32_t nextFresh; //segments from here on have never been opened.
 
+        size_t reservedSegments; //reserved segments for a relocation pass.
+        size_t relocateLowCount;
+        size_t relocateHighCount;
+        size_t closeEpoch;
+
         SwapReserve reserve;
+        bool relocateScarce;
+    };
+
+    struct RelocationRun
+    {
+        size_t count;
+
+        SwapSlot slots[MaxSwapClusterPages];
+        PageInfo* carrierPages[MaxSwapClusterPages];
+        SwapHandle handles[MaxSwapClusterPages];
     };
 
     struct SwapConfig
     {
         size_t reserveSlots;
+        size_t relocateReserve;
+        size_t relocateLowPercent;
+        size_t relocateHighPercent;
+        size_t relocateThreshold;
+        size_t relocateMinSegments;
         bool enabled;
     };
 
@@ -455,13 +478,16 @@ namespace Npk::Private
     }
 
     //NOTE: assumes `store.lock` is held.
-    static size_t OpenSegment(SwapStore& store, SwapBand band)
+    static size_t OpenSegment(SwapStore& store, SwapBand band,
+        bool forRelocation)
     {
         const size_t freeSegments = store.segmentCount - store.liveSegments;
         const size_t bitmapBytes = SegmentBitmapBytes(store);
         const size_t handleBytes = store.segmentPages * sizeof(SwapHandle);
 
         if (freeSegments == 0)
+            return NoSwapSegment;
+        if (!forRelocation && freeSegments <= store.reservedSegments)
             return NoSwapSegment;
 
         size_t found = store.nextFresh;
@@ -508,6 +534,7 @@ namespace Npk::Private
         seg.band = band;
         seg.open = true;
         seg.present = true;
+        seg.relocateStuck = false;
 
         store.openSegments[static_cast<size_t>(band)] = found;
         store.liveSegments++;
@@ -523,6 +550,7 @@ namespace Npk::Private
         NPK_ASSERT(seg.present);
         NPK_ASSERT(seg.liveCount == 0);
         NPK_ASSERT(!seg.open);
+        NPK_ASSERT(!seg.relocating);
 
         if (!ReturnSpareSegment(store, seg))
         {
@@ -544,7 +572,7 @@ namespace Npk::Private
     {
         auto& seg = store.segments[index];
 
-        if (!seg.present || seg.open)
+        if (!seg.present || seg.open || seg.relocating)
             return;
         if (seg.liveCount != 0)
             return;
@@ -565,7 +593,7 @@ namespace Npk::Private
 
     //NOTE: assumes `store.lock` is held.
     static bool AllocSlotRun(size_t& segment, size_t& index, SwapStore& store,
-        SwapBand band, size_t count)
+        SwapBand band, size_t count, bool forRelocation)
     {
         NPK_CHECK(count <= store.segmentPages, false);
 
@@ -581,6 +609,8 @@ namespace Npk::Private
                 const size_t closing = which;
 
                 seg.open = false;
+                seg.closedAt = store.closeEpoch;
+                store.closeEpoch++;
                 store.openSegments[bandIndex] = NoSwapSegment;
                 which = NoSwapSegment;
 
@@ -590,7 +620,7 @@ namespace Npk::Private
 
         if (which == NoSwapSegment)
         {
-            which = OpenSegment(store, band);
+            which = OpenSegment(store, band, forRelocation);
             if (which == NoSwapSegment)
                 return false;
         }
@@ -663,7 +693,7 @@ namespace Npk::Private
 
             size_t which = 0;
             size_t first = 0;
-            if (!AllocSlotRun(which, first, *store, band, count))
+            if (!AllocSlotRun(which, first, *store, band, count, false))
             {
                 ReleaseMutex(&store->lock);
                 store = GetNextBestStore(store);
@@ -1038,6 +1068,324 @@ namespace Npk::Private
         return started;
     }
 
+    //NOTE: assumes `store.lock` is held and `seg` is closed.
+    static size_t GetRelocationScore(const SwapStore& store,
+        const SwapSegment& seg)
+    {
+        /* Costs and scores are mostly copied from the LFS paper
+         * ("the design and implementation of a log structured filesystem"),
+         * and the derived work in F2FS.
+         * Aging tracks per-store segment closes, not time, as it tracks
+         * usage levels better I think.
+         */
+        constexpr size_t MaxScoredAge = (static_cast<size_t>(1) << 24) - 1;
+
+        const size_t freeShare = ((store.segmentPages - seg.liveCount) * 128)
+            / (store.segmentPages + seg.liveCount);
+        const size_t age = sl::Min(store.closeEpoch - seg.closedAt,
+            MaxScoredAge);
+
+        return freeShare * age;
+    }
+
+    //NOTE: assumes `store.lock` is held, skipped indicates if a stuck segment
+    //would have been a target.
+    static size_t FindRelocationTarget(bool& skipped, const SwapStore& store,
+        size_t threshold)
+    {
+        skipped = false;
+
+        size_t best = NoSwapSegment;
+        size_t fewest = 0;
+        size_t bestScore = 0;
+
+        for (size_t i = 0; i < store.segmentCount; i++)
+        {
+            const auto& seg = store.segments[i];
+
+            if (!seg.present || seg.open || seg.relocating)
+                continue;
+            if (seg.liveCount == 0 || seg.liveCount >= store.segmentPages)
+                continue;
+            if (!store.relocateScarce && seg.liveCount > threshold)
+                continue;
+
+            if (seg.relocateStuck)
+            {
+                skipped = true;
+                continue;
+            }
+
+            size_t score = 0;
+            if (store.relocateScarce)
+                score = GetRelocationScore(store, seg);
+
+            if (best == NoSwapSegment || score > bestScore
+                || (score == bestScore && seg.liveCount < fewest))
+            {
+                best = i;
+                fewest = seg.liveCount;
+                bestScore = score;
+            }
+        }
+
+        return best;
+    }
+
+    //NOTE: `store.lock` must be held.
+    static size_t ChooseRelocationTarget(SwapStore& store)
+    {
+        const size_t threshold = swapConfig.relocateThreshold;
+        const size_t floor = swapConfig.relocateMinSegments;
+
+        if (threshold == 0)
+            return NoSwapSegment;
+
+        const size_t writable = store.segmentCount - store.reservedSegments;
+        if (store.liveSegments < sl::Min(floor, writable))
+            return NoSwapSegment;
+
+        const size_t freeSegments = store.segmentCount - store.liveSegments;
+        if (freeSegments <= store.relocateLowCount)
+            store.relocateScarce = true;
+        else if (freeSegments >= store.relocateHighCount)
+            store.relocateScarce = false;
+
+        bool skipped = false;
+        const size_t best = FindRelocationTarget(skipped, store, threshold);
+
+        if (best != NoSwapSegment || !skipped)
+            return best;
+
+        for (size_t i = 0; i < store.segmentCount; i++)
+            store.segments[i].relocateStuck = false;
+
+        return FindRelocationTarget(skipped, store, threshold);
+    }
+
+    static NpkStatus HasRelocationRoom(bool& room, SwapStore& store,
+        size_t count)
+    {
+        const auto locked = AcquireMutex(&store.lock, sl::NoTimeout,
+            NPK_WAIT_LOCATION);
+        if (locked != NpkStatus::Success)
+            return locked;
+
+        const auto band = static_cast<size_t>(GetSwapBand(SwapWeightCold));
+        const size_t which = store.openSegments[band];
+
+        room = store.liveSegments < store.segmentCount;
+        if (which != NoSwapSegment)
+        {
+            const auto& seg = store.segments[which];
+
+            room = room || seg.liveCount == 0
+                || seg.cursor + count <= store.segmentPages;
+        }
+
+        ReleaseMutex(&store.lock);
+
+        return NpkStatus::Success;
+    }
+
+    static NpkStatus PrepareRelocationRun(RelocationRun& run, size_t& index,
+        size_t& drops, SwapStore& store, size_t which)
+    {
+        const auto locked = AcquireMutex(&store.lock, sl::NoTimeout,
+            NPK_WAIT_LOCATION);
+        if (locked != NpkStatus::Success)
+            return locked;
+
+        auto& seg = store.segments[which];
+
+        NPK_ASSERT(seg.present && seg.relocating && !seg.open);
+
+        while (index < store.segmentPages && run.count < MaxSwapClusterPages)
+        {
+            const size_t at = index;
+            const SwapHandle handle = seg.handles[at];
+
+            auto verdict = SwapRelocateVerdict::Skip;
+            const bool live = sl::BitmapTest(seg.allocBitmap, at);
+            if (live && handle != NoSwapHandle)
+                verdict = ScanHandleForRelocation(handle);
+
+            if (verdict == SwapRelocateVerdict::Discarded)
+            {
+                ClearSlot(store, which, at);
+                drops++;
+            }
+
+            if (verdict != SwapRelocateVerdict::Move)
+            {
+                if (run.count != 0)
+                    break;
+
+                index++;
+                continue;
+            }
+
+            run.slots[run.count] = SlotAt(store, which, at);
+            run.handles[run.count] = handle;
+            run.count++;
+            index++;
+        }
+
+        ReleaseMutex(&store.lock);
+
+        return NpkStatus::Success;
+    }
+
+    static void AllocRunPages(RelocationRun& run)
+    {
+        for (size_t i = 0; i < run.count; i++)
+        {
+            run.carrierPages[i] = AllocPage(true);
+
+            if (run.carrierPages[i] == nullptr)
+            {
+                run.count = i;
+                break;
+            }
+        }
+    }
+
+    static NpkStatus BeginRelocationWrite(SwapOp& op, SwapStore& store,
+        RelocationRun& run)
+    {
+        ResetSwapOp(op);
+
+        const auto locked = AcquireMutex(&store.lock, sl::NoTimeout,
+            NPK_WAIT_LOCATION);
+        if (locked != NpkStatus::Success)
+            return NpkStatus::Busy;
+
+        size_t which = 0;
+        size_t first = 0;
+        const auto band = GetSwapBand(SwapWeightCold);
+
+        if (!AllocSlotRun(which, first, store, band, run.count, true))
+        {
+            ReleaseMutex(&store.lock);
+
+            return NpkStatus::NotAvailable;
+        }
+
+        auto& seg = store.segments[which];
+        for (size_t i = 0; i < run.count; i++)
+        {
+            op.slots[i] = SlotAt(store, which, first + i);
+            seg.handles[first + i] = run.handles[i];
+        }
+
+        ReleaseMutex(&store.lock);
+
+        const auto pages = sl::Span<PageInfo*>(run.carrierPages, run.count);
+        auto result = BuildTransfer(op, IoType::Write, store, pages,
+            op.slots[0], false);
+
+        if (result == NpkStatus::Success)
+        {
+            SaveTransferMetadata(op);
+            result = StartTransfer(op);
+        }
+
+        if (result != NpkStatus::Success && result != NpkStatus::Pending)
+        {
+            const auto relocked = AcquireMutex(&store.lock, sl::NoTimeout,
+                NPK_WAIT_LOCATION);
+            NPK_ASSERT(relocked == NpkStatus::Success);
+
+            FreeSlotRun(store, which, first, run.count);
+            ReleaseMutex(&store.lock);
+            ResetSwapOp(op);
+        }
+
+        return result;
+    }
+
+    static NpkStatus FinishRelocationRun(size_t& moved, SwapOp& op,
+        SwapStore& store, RelocationRun& run)
+    {
+        const auto result = WaitForTransfer(op);
+
+        ReleaseTransfer(op);
+
+        const auto locked = AcquireMutex(&store.lock, sl::NoTimeout,
+            NPK_WAIT_LOCATION);
+        NPK_ASSERT(locked == NpkStatus::Success);
+
+        moved = 0;
+        for (size_t i = 0; i < run.count; i++)
+        {
+            const auto fresh = ExpandSlot(op.slots[i]);
+            const auto old = ExpandSlot(run.slots[i]);
+            const auto to = GetLocation(store, fresh.segment, fresh.index);
+            const auto from = GetLocation(store, old.segment, old.index);
+
+            bool won = result == NpkStatus::Success;
+            if (won)
+                won = PublishRelocatedHandle(run.handles[i], from, to);
+
+            auto dead = fresh;
+            if (won)
+            {
+                dead = old;
+                moved++;
+            }
+
+            ClearSlot(store, dead.segment, dead.index);
+            MaybeReleaseSegment(store, dead.segment);
+        }
+
+        ReleaseMutex(&store.lock);
+        ResetSwapOp(op);
+
+        return result;
+    }
+
+    static NpkStatus RelocateRun(size_t& moved, SwapStore& store,
+        RelocationRun& run)
+    {
+        moved = 0;
+
+        const auto pages = sl::Span<PageInfo*>(run.carrierPages, run.count);
+
+        SwapOp op {};
+        auto result = BeginRead(op, run.slots[0], pages, false);
+        if (result == NpkStatus::Success || result == NpkStatus::Pending)
+            result = EndSwapRead(op);
+
+        if (result == NpkStatus::Success)
+        {
+            result = BeginRelocationWrite(op, store, run);
+            if (result == NpkStatus::Success || result == NpkStatus::Pending)
+                result = FinishRelocationRun(moved, op, store, run);
+        }
+
+        for (size_t i = 0; i < run.count; i++)
+            FreePage(run.carrierPages[i]);
+
+        return result;
+    }
+
+    static NpkStatus ReleaseRelocationClaim(SwapStore& store, size_t which,
+        size_t moved, size_t drops)
+    {
+        const auto locked = AcquireMutex(&store.lock, sl::NoTimeout,
+            NPK_WAIT_LOCATION);
+        if (locked != NpkStatus::Success)
+            return locked;
+
+        store.segments[which].relocating = false;
+        store.segments[which].relocateStuck = (moved == 0 && drops == 0);
+
+        MaybeReleaseSegment(store, which);
+        ReleaseMutex(&store.lock);
+
+        return NpkStatus::Success;
+    }
+
     NpkStatus CleanupAndFreeSwapHandle(SwapHandle handle)
     {
         SwapStore* store = nullptr;
@@ -1069,12 +1417,27 @@ namespace Npk::Private
 
     void InitSwapStores()
     {
-        auto& cfg = swapConfig;
-        cfg.enabled = ReadConfigUint("npk.vm.swap_enable"_span, true);
+        constexpr auto EnableStr = "npk.vm.swap_enable"_span;
+        constexpr auto ReserveSlotsStr = "npk.vm.swap_reserve_slots"_span;
+        constexpr auto ReserveStr = "npk.vm.swap_relocate_reserve"_span;
+        constexpr auto LowPercentStr = "npk.vm.swap_relocate_low_percent"_span;
+        constexpr auto HiPercentStr = "npk.vm.swap_relocate_high_percent"_span;
+        constexpr auto ThresholdStr = "npk.vm.swap_relocate_threshold"_span;
+        constexpr auto MinSegsStr = "npk.vm.swap_relocate_min_segments"_span;
 
-        const size_t slots
-            = ReadConfigUint("npk.vm.swap_reserve_slots"_span, 2);
-        cfg.reserveSlots = sl::Clamp<size_t>(slots, 1, MaxSwapReserveSlots);
+        auto& cfg = swapConfig;
+        cfg.enabled = ReadConfigUint(EnableStr, true);
+        cfg.reserveSlots = sl::Clamp<size_t>(
+            ReadConfigUint(ReserveSlotsStr, 2), 1, MaxSwapReserveSlots);
+        cfg.relocateReserve = ReadConfigUint(ReserveStr, 2);
+        cfg.relocateLowPercent = sl::Min<size_t>(100,
+            ReadConfigUint(LowPercentStr, 10));
+        cfg.relocateHighPercent = sl::Min<size_t>(100,
+            ReadConfigUint(HiPercentStr, 20));
+        cfg.relocateThreshold = sl::Min<size_t>(
+            ReadConfigUint(ThresholdStr, 4), MaxSwapSegmentPages);
+        cfg.relocateMinSegments = sl::Min<size_t>(
+            ReadConfigUint(MinSegsStr, 3), MaxSwapSegments);
     }
 
     NpkStatus RegisterSwapStore(SwapStore** out,
@@ -1123,6 +1486,16 @@ namespace Npk::Private
         store->priority = desc.priority;
         store->segmentPages = desc.segmentPages;
         store->segmentCount = segmentCount;
+
+        const size_t reserve
+            = sl::Min(swapConfig.relocateReserve, segmentCount / 2);
+        const size_t low = sl::Max<size_t>(1,
+            (segmentCount * swapConfig.relocateLowPercent) / 100);
+        const size_t high = sl::Max(low + 1,
+            (segmentCount * swapConfig.relocateHighPercent) / 100);
+        store->reservedSegments = reserve;
+        store->relocateLowCount = sl::Min(segmentCount, reserve + low);
+        store->relocateHighCount = sl::Min(segmentCount, reserve + high);
 
         for (size_t i = 0; i < static_cast<size_t>(SwapBand::Count); i++)
             store->openSegments[i] = NoSwapSegment;
@@ -1430,6 +1803,109 @@ namespace Npk::Private
                     break;
                 }
             }
+        }
+
+        return result;
+    }
+
+    NpkStatus RelocateSwapSegment(size_t& moved, SwapStore& store)
+    {
+        moved = 0;
+
+        const auto locked = AcquireMutex(&store.lock, sl::NoTimeout,
+            NPK_WAIT_LOCATION);
+        if (locked != NpkStatus::Success)
+            return locked;
+
+        const size_t which = ChooseRelocationTarget(store);
+        if (which == NoSwapSegment)
+        {
+            ReleaseMutex(&store.lock);
+
+            return NpkStatus::Success;
+        }
+
+        store.segments[which].relocating = true;
+        ReleaseMutex(&store.lock);
+
+        size_t drops = 0;
+        size_t index = 0;
+        auto result = NpkStatus::Success;
+        while (index < store.segmentPages)
+        {
+            RelocationRun run {};
+
+            result = PrepareRelocationRun(run, index, drops, store, which);
+            if (result != NpkStatus::Success)
+                break;
+
+            if (run.count == 0)
+                continue;
+
+            bool room = false;
+            result = HasRelocationRoom(room, store, run.count);
+            if (result != NpkStatus::Success)
+                break;
+            if (!room)
+                continue;
+
+            AllocRunPages(run);
+            if (run.count == 0)
+            {
+                result = NpkStatus::Shortage;
+                break;
+            }
+
+            size_t runMoved = 0;
+            result = RelocateRun(runMoved, store, run);
+            moved += runMoved;
+
+            if (result == NpkStatus::NotFound)
+                result = NpkStatus::Success;
+            if (result != NpkStatus::Success)
+                break;
+        }
+
+        const auto dropped = ReleaseRelocationClaim(store, which, moved, drops);
+        if (dropped != NpkStatus::Success)
+        {
+            Log("Swap store %zu: segment %zu stays claimed (%s).",
+                LogLevel::Error, store.index, which, StatusStr(dropped));
+
+            if (result == NpkStatus::Success)
+                result = dropped;
+        }
+
+        if (moved != 0 || drops != 0)
+        {
+            Log("Swap store %zu relocated segment %zu: %zu moved, %zu"
+                " dropped.", LogLevel::Verbose, store.index, which, moved,
+                drops);
+        }
+
+        return result;
+    }
+
+    NpkStatus RelocateSwapStores(size_t& moved)
+    {
+        moved = 0;
+
+        const size_t count = swapStoreCount.Load(sl::Acquire);
+        auto result = NpkStatus::Success;
+
+        for (size_t i = 0; i < count; i++)
+        {
+            auto* store = swapStores[i];
+
+            if (store == nullptr)
+                continue;
+
+            size_t storeMoved = 0;
+            const auto passed = RelocateSwapSegment(storeMoved, *store);
+            moved += storeMoved;
+
+            if (passed != NpkStatus::Success && result == NpkStatus::Success)
+                result = passed;
         }
 
         return result;

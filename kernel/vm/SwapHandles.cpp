@@ -22,7 +22,7 @@ namespace Npk::Private
     static_assert(SwapStoreLimit == StoreFieldMask);
     static_assert(sizeof(SwapLocation::offset) * 8 <= SwapOffsetBits);
     static_assert(SwapOffsetBits <= sizeof(SwapHandleSlot::offset) * 8);
-    static_assert(static_cast<uint32_t>(SwapHandleState::Backed)
+    static_assert(static_cast<uint32_t>(SwapHandleState::Discarded)
         <= StateMask);
     static_assert(RunClasses[RunClassCount - 1] == SwapHandleRunLimit);
 
@@ -92,7 +92,7 @@ namespace Npk::Private
         return (word & ~StoreMask) | field;
     }
 
-    static bool HandleStoreOf(uint32_t& store, uint32_t word)
+    static bool GetHandleStore(uint32_t& store, uint32_t word)
     {
         const uint32_t field = (word & StoreMask) >> StoreShift;
         if (field == 0)
@@ -103,13 +103,13 @@ namespace Npk::Private
         return true;
     }
 
-    static size_t HandleGenerationOf(uint32_t word)
+    static size_t GetHandleGeneration(uint32_t word)
     {
         return static_cast<size_t>(word >> GenerationShift);
     }
 
     //NOTE: must be in an rcu read section or holding the table lock
-    static SwapHandleSlot& SlotOf(SwapHandle handle)
+    static SwapHandleSlot& GetSlot(SwapHandle handle)
     {
         auto* slot = HandleTrie::Lookup(handleTable.root, handle);
         NPK_ASSERT(slot != nullptr);
@@ -158,7 +158,7 @@ namespace Npk::Private
     }
 
     //NOTE: must hold the table lock
-    static bool HandleFreeAt(const HandleLeaf* leaf, size_t base, size_t i)
+    static bool IsHandleFreeAt(const HandleLeaf* leaf, size_t base, size_t i)
     {
         if (base + i == NoSwapHandle)
             return false;
@@ -176,7 +176,7 @@ namespace Npk::Private
 
         for (size_t i = 0; i < HandleTrie::LeafFanout; i++)
         {
-            if (!HandleFreeAt(leaf, base, i))
+            if (!IsHandleFreeAt(leaf, base, i))
             {
                 run = 0;
                 continue;
@@ -198,7 +198,7 @@ namespace Npk::Private
 
         for (size_t i = 0; i < HandleTrie::LeafFanout; i++)
         {
-            if (!HandleFreeAt(leaf, base, i))
+            if (!IsHandleFreeAt(leaf, base, i))
             {
                 run = 0;
                 continue;
@@ -472,7 +472,7 @@ namespace Npk::Private
         if (result != NpkStatus::Success)
             return result;
 
-        auto& slot = SlotOf(handle);
+        auto& slot = GetSlot(handle);
         const uint32_t word = slot.state.Load(sl::Relaxed);
         NPK_ASSERT(HandleStateOf(word) != SwapHandleState::Free);
 
@@ -492,10 +492,9 @@ namespace Npk::Private
         NPK_ASSERT(from != SwapHandleState::Free);
         NPK_ASSERT(to != SwapHandleState::Free);
 
-        const auto prevIpl = EnsureIpl(Ipl::Dpc);
         const auto token = RcuReadLock();
 
-        auto& slot = SlotOf(handle);
+        auto& slot = GetSlot(handle);
         uint32_t word = slot.state.Load(sl::Relaxed);
 
         bool moved = false;
@@ -511,14 +510,12 @@ namespace Npk::Private
         }
 
         RcuReadUnlock(token);
-        RestoreIpl(prevIpl);
 
         return moved;
     }
 
     SwapHandleState SnapshotHandleState(size_t* generation, SwapHandle handle)
     {
-        const auto prevIpl = EnsureIpl(Ipl::Dpc);
         const auto token = RcuReadLock();
 
         auto* slot = HandleTrie::Lookup(handleTable.root, handle);
@@ -528,17 +525,15 @@ namespace Npk::Private
             word = slot->state.Load(sl::Acquire);
 
         RcuReadUnlock(token);
-        RestoreIpl(prevIpl);
 
         if (generation != nullptr)
-            *generation = HandleGenerationOf(word);
+            *generation = GetHandleGeneration(word);
 
         return HandleStateOf(word);
     }
 
     bool TryGetSwapLocationHint(uint32_t& store, SwapHandle handle)
     {
-        const auto prevIpl = EnsureIpl(Ipl::Dpc);
         const auto token = RcuReadLock();
 
         auto* slot = HandleTrie::Lookup(handleTable.root, handle);
@@ -548,15 +543,13 @@ namespace Npk::Private
             word = slot->state.Load(sl::Relaxed);
 
         RcuReadUnlock(token);
-        RestoreIpl(prevIpl);
 
-        return HandleStoreOf(store, word);
+        return GetHandleStore(store, word);
     }
 
     bool TryGetSwapLocation(SwapLocation& out, size_t& generation,
         SwapHandle handle, uint32_t store)
     {
-        const auto prevIpl = EnsureIpl(Ipl::Dpc);
         const auto token = RcuReadLock();
 
         auto* slot = HandleTrie::Lookup(handleTable.root, handle);
@@ -570,11 +563,10 @@ namespace Npk::Private
         }
 
         RcuReadUnlock(token);
-        RestoreIpl(prevIpl);
 
         out = {};
-        generation = HandleGenerationOf(word);
-        if (!HandleStoreOf(out.store, word))
+        generation = GetHandleGeneration(word);
+        if (!GetHandleStore(out.store, word))
             return false;
 
         out.offset = offset;
@@ -586,10 +578,9 @@ namespace Npk::Private
     {
         NPK_ASSERT(where.store < SwapStoreLimit);
 
-        const auto prevIpl = EnsureIpl(Ipl::Dpc);
         const auto token = RcuReadLock();
 
-        auto& slot = SlotOf(handle);
+        auto& slot = GetSlot(handle);
         slot.offset.Store(where.offset, sl::Relaxed);
 
         uint32_t word = slot.state.Load(sl::Relaxed);
@@ -603,6 +594,81 @@ namespace Npk::Private
         }
 
         RcuReadUnlock(token);
-        RestoreIpl(prevIpl);
+    }
+
+    SwapRelocateVerdict ScanHandleForRelocation(SwapHandle handle)
+    {
+        const auto token = RcuReadLock();
+
+        auto& slot = GetSlot(handle);
+        auto verdict = SwapRelocateVerdict::Skip;
+        uint32_t word = slot.state.Load(sl::Relaxed);
+
+        while (true)
+        {
+            const auto state = HandleStateOf(word);
+            if (state == SwapHandleState::Writing)
+                break;
+            if (state == SwapHandleState::Backed)
+            {
+                verdict = SwapRelocateVerdict::Move;
+                break;
+            }
+
+            NPK_ASSERT(state == SwapHandleState::Resident);
+
+            const uint32_t bumped = (word + GenerationStep) & ~StoreMask;
+            const uint32_t desired = WithHandleState(bumped,
+                SwapHandleState::Discarded);
+            if (slot.state.CompareExchange(word, desired, sl::AcqRel))
+            {
+                slot.offset.Store(0, sl::Relaxed);
+                verdict = SwapRelocateVerdict::Discarded;
+                break;
+            }
+        }
+
+        RcuReadUnlock(token);
+
+        return verdict;
+    }
+
+    bool PublishRelocatedHandle(SwapHandle handle, const SwapLocation& from,
+        const SwapLocation& to)
+    {
+        NPK_ASSERT(to.store < SwapStoreLimit);
+
+        const auto token = RcuReadLock();
+        auto* slot = HandleTrie::Lookup(handleTable.root, handle);
+
+        uint32_t word = 0;
+        uint32_t offset = 0;
+        if (slot != nullptr)
+        {
+            word = slot->state.Load(sl::Acquire);
+            offset = slot->offset.Load(sl::Relaxed);
+        }
+
+        bool published = false;
+        uint32_t store = 0;
+        const bool located = slot != nullptr && GetHandleStore(store, word);
+        if (located && store == from.store && offset == from.offset)
+        {
+            slot->offset.Store(to.offset, sl::Relaxed);
+
+            while (true)
+            {
+                const uint32_t bumped = word + GenerationStep;
+                const uint32_t desired = WithStoreField(bumped, to.store);
+
+                if (slot->state.CompareExchange(word, desired, sl::AcqRel))
+                    break;
+            }
+            published = true;
+        }
+
+        RcuReadUnlock(token);
+
+        return published;
     }
 }
