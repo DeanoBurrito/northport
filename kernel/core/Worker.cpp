@@ -1,7 +1,8 @@
 #include <private/Core.hpp>
 #include <Vm.hpp>
 
-//TODO: dynamically spawn more worker threads when queues are not being drained quickly enough, up to some upper limit.
+//TODO: dynamically spawn more worker threads when queues are not being drained
+//quickly enough, up to some upper limit.
 
 namespace Npk
 {
@@ -80,14 +81,6 @@ namespace Npk
                 NotifyWorkItemComplete(item);
             else
             {
-                //someone else changed the state (either a re-queue or cancel
-                //request). Those ops only set the state field and dont place
-                //the item back in the queue because while it is still
-                //executing here another worker thread may dequeue it and begin
-                //executing it: leading to it running concurrently with itself.
-                //Instead the worker running the item (this one) requeues the
-                //item, so this cpu will examine it later and process it,
-                //rerunning it or handling the cancellation.
                 status->workItems.Push(item);
                 SetConditionTo(&status->workItemsPending, 0);
             }
@@ -104,12 +97,6 @@ namespace Npk
         auto* status = RemoteStatus(MyCoreId());
         ResetCondition(&status->workItemsPending, 1);
 
-        if (stackPtr == nullptr)
-        {
-            auto result = AllocKernelStack(&stackPtr);
-            NPK_ASSERT(result == NpkStatus::Success);
-        }
-
         const auto entry
             = reinterpret_cast<uintptr_t>(Private::WorkItemThreadEntry);
         const uintptr_t arg = reinterpret_cast<uintptr_t>(status);
@@ -120,6 +107,7 @@ namespace Npk
             MyCoreId());
         NPK_ASSERT(result == NpkStatus::Success);
 
+        SetThreadPriority(&primaryWorker, MaxTsPriority / 2);
         EnqueueThread(&primaryWorker);
 
         Log("Local worker thread spawned, %p", LogLevel::Info, &primaryWorker);
@@ -202,24 +190,22 @@ namespace Npk
         if (item == nullptr)
             return NpkStatus::InvalidArg;
 
-        while (true)
+        bool marked = false;
+        while (!marked)
         {
             auto state = item->state.Load(sl::Acquire);
-            auto desired = WorkItemState::PendingCancel;
+            const auto desired = WorkItemState::PendingCancel;
 
             switch (state)
             {
             case WorkItemState::Pending:
-                if (item->state.CompareExchange(state, desired, sl::AcqRel))
-                    break;
-                continue;
-
             case WorkItemState::Executing:
-                if (item->state.CompareExchange(state, desired, sl::AcqRel))
-                    break;
-                continue;
+                marked = item->state.CompareExchange(state, desired,
+                    sl::AcqRel);
+                break;
 
             case WorkItemState::PendingCancel:
+                marked = true;
                 break;
 
             default:
