@@ -16,6 +16,7 @@ KERNEL_CXX_SRCS += \
 	core/Smp.cpp \
 	core/Time.cpp \
 	core/TlbSync.cpp \
+	core/Vigil.cpp \
 	core/Wait.cpp \
 	core/Worker.cpp\
 	debugger/EnclaveApi.cpp \

@@ -481,6 +481,44 @@ namespace Npk
 
     using ClockStats = sl::Stats<ClockStat, (size_t)ClockStat::Count>;
 
+    /* What should be done with a vigil runs overtime.
+     */
+    enum class VigilAction : uint8_t
+    {
+        /* Emit a scary log message.
+         */
+        Log,
+
+        /* Consumer-defined, whatever cancel would mean for the monitored op.
+         * If not possible this should become a `Panic`.
+         */
+        Cancel,
+
+        /* Panics the system with the reason describing the monitored op.
+         */
+        Panic,
+    };
+
+    struct Vigil;
+
+    /* Callback for when a vigil has run overtime, specially for `elapseNs`.
+     * The callback runs at `Alarm` IPL, while the vigil and its monitored code
+     * are still active, just interrupted. Called at most once per armed vigil.
+     */
+    using VigilOverrun = void (*)(Vigil* vigil, uint64_t elapsedNs);
+
+    /* Represents a section of work with a time budget. Context to the overrun
+     */
+    struct Vigil
+    {
+        Vigil* outer;
+        VigilOverrun overrun;
+        sl::TimePoint began;
+        uint64_t budgetNs;
+        Ipl entryIpl;
+        bool reported;
+    };
+
     enum class WaitStatus : uint8_t
     {
         Blocked,
@@ -747,6 +785,11 @@ namespace Npk
             IplSpinLock<Ipl::Dpc> lock;
             sl::StringSpan reason;
         } waiting;
+
+        /* Head of the vigils stack for this thread. Written only by the thread
+         * itself.
+         */
+        sl::Atomic<Vigil*> vigils;
     };
 
     using ThreadQueue = sl::List<ThreadContext, &ThreadContext::queueHook>;
@@ -1008,13 +1051,13 @@ namespace Npk
         struct
         {
             /* If the free page count falls below this level the system is
-             * critically low on liquid pages. All callers of `PageAlloc()` wait
+             * critically low on liquid pages. Callers of `PageAlloc()` wait
              * or fail immediately, clustered page in stops.
              */
             size_t minPages;
             
             /* If the free page count falls below this level the trimmer runs
-             * continuously and more reclaims pages more aggressively based on
+             * continuously and reclaims pages more aggressively based on
              * how close the free page count is to `minPages`. `AllocPage()`
              * still functions as normal.
              */
@@ -1022,7 +1065,7 @@ namespace Npk
 
             /* A hysteresis target for the trimmer. Once the free page count
              * reaches this level the trimmer switches to a periodic mode and
-             * trims less aggressively.
+             * runs passes less aggressively.
              */
             size_t highPages;
 
@@ -1032,7 +1075,7 @@ namespace Npk
              */
             sl::Atomic<size_t> debt;
 
-            /* What the trimmer sleeps on between pages. Signal it to bring the
+            /* What the trimmer sleeps on between passes. Signal it to bring the
              * next pass forward.
              */
             Condition wakeTrimmer;
@@ -1436,6 +1479,43 @@ namespace Npk
      * Must be called at or below alarm IPL.
      */
     sl::Opt<sl::TimePoint> NextClockEvent();
+
+    /* Marks the start of a monitored section of threaded code that must
+     * complete within a time budget. The `vigil` argument stores monitor state
+     * and must live until `EndVigil` is called, `budget` is the allowed
+     * time, and `overrun` is the handler that runs if the budget is consumed
+     * before `EndVigil()` is called.
+     * Vigils are attached to a thread and are best effort. Vigil overruns can
+     * only be detected while the thread is below `Alarm` IPL, so sections that
+     * spend time at or above that level will still be monitored but their
+     * overrun wont be noticed until they lower below that level.
+     *
+     * Vigils can also nest and their budgets are consumed in parallel.
+     * Budget is counted against the wall clock, not against thread runtime, so
+     * a thread that blocks or is preempted can overrun that way. Threads that
+     * overrun while blocked will be woken so their overrun function can run,
+     * preempted threads report next time they run.
+     *
+     * If an error is returned, `EndVigil()` should not be called on `vigil`
+     * until another successful call to `BeginVigil()` on it.
+     * Must be called at or below DPC IPL.
+     */
+    NpkStatus BeginVigil(Vigil& vigil, sl::TimeCount budget,
+        VigilOverrun overrun);
+
+    /* Marks the end of a monitored section by `vigil`, and it must be the
+     * innermost vigil of the thread.
+     * Same IPL requirements as `BeginVigil()`.
+     */
+    void EndVigil(Vigil& vigil);
+
+    /* Reads and converts a config string's text into a useful enum value.
+     * If the key is unrecognised or absent, `defaultValue` is returned. If no
+     * default is given, `Panic` is returned instead, or `Log` if the debugger
+     * is active on the current system. No IPL requirement.
+     */
+    VigilAction ReadVigilActionConfig(sl::StringSpan key,
+        sl::Opt<VigilAction> defaultValue = {});
 
     /* Returns the current wall clock time. Safe to call at any IPL.
      */

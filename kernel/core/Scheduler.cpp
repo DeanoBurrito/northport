@@ -537,6 +537,7 @@ namespace Npk
             NotifyScheduler(RemoteSched(nudgeTarget), nudgeTarget);
 
         ArmQuantumEvent(*localSched, current);
+        Private::ArmThreadVigils(current);
 
         auto& dom = MySystemDomain();
         const size_t who = MyRelativeCoreId();
@@ -804,6 +805,9 @@ namespace Npk
 
             next->scheduling.state = ThreadState::Executing;
             SetCurrentThread(next);
+
+            //cpu vigil state is per-cpu, it cannot follow a thread switch
+            NPK_ASSERT(!Private::CpuVigilsActive());
 
             //actual content switch happens here, EndYield() implements the exit
             //path of a context switch and takes care of unlock the thread structs.

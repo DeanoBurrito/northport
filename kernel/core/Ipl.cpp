@@ -83,6 +83,7 @@ namespace Npk
                 case Ipl::Alarm:
                     ClearIplPending(IplWordAlarmBit);
                     OnAlarmIpl();
+                    Private::CheckVigils();
                     break;
 
                 case Ipl::Dpc:
