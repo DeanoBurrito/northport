@@ -212,6 +212,133 @@ namespace Npk
         return best;
     }
 
+    /* The first piece of vendor specific code in the kernel!!
+     * From zen upwards AMD define the tsc frequency as the P0 frequency, and
+     * MSRs from 0xC001'0064 hold the definition of each P-state. The layout
+     * is in each family's processor programming reference, so it's quite
+     * specific - but the benefits are worth it.
+     * See the following references:
+     * - AMD OSR for family 17h, 56255, rev 3.03.
+     * - AMD PPR for family 19h, 56214, rev 3.05.
+     * - AMD PPR for family 1Ah, 57238, rev 0.49.
+     * - AMD PPR for family 1Ah, 57930, rev 3.00.
+     * - openbsd's tsc code.
+     * - freebsd's amd pstate management code.
+     * - linux's amd pstate driver.
+     */
+    static sl::Opt<uint64_t> ReadAmdP0Frequency()
+    {
+        struct AmdP0Regs
+        {
+            uint64_t hwcr;
+            uint64_t pstateDef;
+        };
+
+        if (GetCpuidVendor() != CpuVendor::Amd)
+            return {};
+
+        const size_t family = GetCpuidFamily();
+        if (family != 0x17 && family != 0x19 && family != 0x1A)
+            return {};
+
+        /* "A read of this MSR in guest mode is affected by
+         * Core::X86::Msr::TscRateMsr."
+         * If we're a guest kernel this mechanism is useless to us as the host
+         * can scale our tsc readings while the p0 value remains unscaled.
+         */
+        if (CpuHasFeature(CpuFeature::VGuest))
+            return {};
+
+        auto ReadRegs = [](void* arg) -> void
+        {
+            auto regs = static_cast<AmdP0Regs*>(arg);
+            regs->hwcr = ReadMsr(Msr::Hwcr);
+            regs->pstateDef = ReadMsr(Msr::PStateBase);
+        };
+
+        AmdP0Regs regs {};
+        const auto caught = HwExceptionJacket(ReadRegs, &regs,
+            HwExceptionFlag::BadIo);
+        if (caught.fired.Any())
+        {
+            Log("AMD P0 MSRs not readable", LogLevel::Warning);
+
+            return {};
+        }
+
+        /* If `TscFreqSel` (bit 24 of the HWCR MSR) is clear, the tsc isnt
+         * tied to the P0 frequency.
+         */
+        constexpr uint64_t TscFreqSel = 1ull << 24;
+        if ((regs.hwcr & TscFreqSel) == 0)
+        {
+            Log("AMD P0 rejected: TscFreqSel clear, hwcr=0x%zx",
+                LogLevel::Warning, (size_t)regs.hwcr);
+
+            return {};
+        }
+
+        /* Frustrating, but when this bit is set the TSC frequency is pinned at
+         * the P0 frequency *at that time*, onwards. The P0 frequency can have
+         * changed since then, so we cant use it.
+         */
+        constexpr uint64_t LockTscToCurrentP0 = 1ull << 21;
+        if ((regs.hwcr & LockTscToCurrentP0) != 0)
+        {
+            Log("AMD P0 rejected: LockTscToCurrentP0 set, hwcr=0x%zx",
+                LogLevel::Warning, (size_t)regs.hwcr);
+
+            return {};
+        }
+
+        const uint64_t def = regs.pstateDef;
+        constexpr uint64_t PstateEn = 1ull << 63;
+        if ((def & PstateEn) == 0)
+        {
+            Log("AMD P0 rejected: PstateEn clear, def=0x%zx",
+                LogLevel::Warning, (size_t)def);
+
+            return {};
+        }
+
+        if (family == 0x1A)
+        {
+            const uint64_t fid = def & 0xFFF;
+            if (fid <= 0xF)
+            {
+                Log("AMD P0 rejected: reserved fid, def=0x%zx",
+                    LogLevel::Warning, (size_t)def);
+
+                return {};
+            }
+
+            return fid * 5'000'000;
+        }
+
+        const uint64_t fid = def & 0xFF;
+        if (fid <= 0xF)
+        {
+            Log("AMD P0 rejected: reserved fid, def=0x%zx",
+                LogLevel::Warning, (size_t)def);
+
+            return {};
+        }
+
+        const uint64_t did = (def >> 8) & 0x3F;
+        bool didValid = did >= 0x08 && did <= 0x2C;
+        if (did > 0x1A && (did & 1) != 0)
+            didValid = false;
+        if (!didValid)
+        {
+            Log("AMD P0 rejected: reserved did, def=0x%zx",
+                LogLevel::Warning, (size_t)def);
+
+            return {};
+        }
+
+        return fid * 200'000'000 / did;
+    }
+
     static uint64_t CalibrateTsc(FreqSource& outSrc)
     {
         const char* source = "unknown";
@@ -257,6 +384,17 @@ namespace Npk
                 source = "cpuid 0x4000'0010";
                 freq = (uint64_t)leaf.a * 1000;
                 outSrc = FreqSource::HypervisorLeaf;
+            }
+        }
+
+        if (freq == 0)
+        {
+            const auto p0Freq = ReadAmdP0Frequency();
+            if (p0Freq.HasValue())
+            {
+                freq = *p0Freq;
+                source = "amd p0 msr";
+                outSrc = FreqSource::P0Msr;
             }
         }
 
