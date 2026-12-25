@@ -364,8 +364,24 @@ namespace Npk
         }
 
         CpuidLeaf leaf {};
+        const bool isGuest = CpuHasFeature(CpuFeature::VGuest);
+        size_t maxHypervisorLeaf = 0;
+        if (isGuest)
+            maxHypervisorLeaf = DoCpuid(HypervisorLeaf, 0, leaf).a;
+
+        if (freq == 0 && maxHypervisorLeaf >= HypervisorLeaf + 0x10)
+        {
+            DoCpuid(HypervisorLeaf + 0x10, 0, leaf);
+
+            if (leaf.a != 0)
+            {
+                source = "cpuid 0x4000'0010";
+                freq = (uint64_t)leaf.a * 1000;
+                outSrc = FreqSource::HypervisorLeaf;
+            }
+        }
+
         const size_t maxBaseLeaf = DoCpuid(0, 0, leaf).a;
-        const size_t maxHypervisorLeaf = DoCpuid(HypervisorLeaf, 0, leaf).a;
         if (freq == 0 && maxBaseLeaf >= 0x15)
         {
             DoCpuid(0x15, 0, leaf);
@@ -375,18 +391,6 @@ namespace Npk
                 source = "cpuid 0x15";
                 freq = ((uint64_t)leaf.c * (uint64_t)leaf.b) / (uint64_t)leaf.a;
                 outSrc = FreqSource::Cpuid15;
-            }
-        }
-
-        if (freq == 0 && maxHypervisorLeaf >= HypervisorLeaf + 0x10)
-        {
-            DoCpuid(HypervisorLeaf + 0x10, 0, leaf);
-            
-            if (leaf.a != 0)
-            {
-                source = "cpuid 0x4000'0010";
-                freq = (uint64_t)leaf.a * 1000;
-                outSrc = FreqSource::HypervisorLeaf;
             }
         }
 
