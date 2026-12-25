@@ -4,6 +4,11 @@
 
 namespace Npk
 {
+    struct PageFaultResult
+    {
+        NpkStatus status;
+    };
+
     /* Upcall into generic part of kernel, happens at interrupt IPL and with
      * interrupts disabled. Informs the kernel that the alarm expired based
      * on the last call to `ArmAlarm()`.
@@ -26,14 +31,16 @@ namespace Npk
     /* Upcall into generic part of kernel, happens at interrupt IPL and with
      * interrupts disabled. Informs the kernel that a page fault occurred at
      * passive IPL.
-     * If `probe` is non-null this fault should direct all failure paths to
-     * set `*probe` instead of their usual behaviours, such that this fault is
-     * otherwise unobservable (e.g. no signals fired at a process).
+     * A success indicates the fault was resolved and mappings updated to
+     * satisfy the request. A failure code means nothing changed and describes
+     * why. A failure code will be passed to whoever needs to know about it
+     * (an exception jacket, user context exit, kernel panic).
      *
+     * User faults are resolved against the active user map, if any.
      * Fetch faults are only reported if that is a useful distinction for the
      * MMU: if the mmu has no fetch permission, fetch faults dont happen because
      * readable implies executable.
      */
-    void DispatchPageFault(bool* probe, uintptr_t addr, bool write, bool fetch,
+    PageFaultResult DispatchPageFault(uintptr_t addr, bool write, bool fetch,
         bool user);
 }

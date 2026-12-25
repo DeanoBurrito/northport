@@ -1,4 +1,5 @@
 #include <private/Vm.hpp>
+#include <private/Hardware.hpp>
 #include <lib/Maths.hpp>
 
 namespace Npk::Private
@@ -1035,7 +1036,7 @@ namespace Npk::Private
 
 namespace Npk
 {
-    void DispatchPageFault(bool* probe, uintptr_t addr, bool write, bool fetch,
+    PageFaultResult DispatchPageFault(uintptr_t addr, bool write, bool fetch,
         bool user)
     {
         using namespace Private;
@@ -1063,8 +1064,6 @@ namespace Npk
             }
         }
 
-
-        NPK_ASSERT(isUserAddr || isKernelAddr);
         addr = AlignDownPage(addr);
 
         //sanity checks and get the associated address space for the fault.
@@ -1072,18 +1071,18 @@ namespace Npk
         VmSpace* space = nullptr;
         if (user)
         {
-            /*
-            const auto userRange = HwGetUserAddressRange();
-            if (!isUserAddr)
-                Boom();
-            //a range changing under every pager call is held across one
-            if (addr < userRange.base || addr >= userRange.top)
-                Boom();
-            */
-            NPK_UNREACHABLE(); //TODO: user address space handling
+            if (isUserAddr)
+                space = GetCurrentThread()->exec.userSpace;
+
+            if (space == nullptr)
+                result = NpkStatus::BadVaddr;
+            else
+                NPK_ASSERT(space->map == GetCurrentThread()->exec.userMap);
         }
         else
         {
+            NPK_ASSERT(isUserAddr || isKernelAddr);
+
             if (isUserAddr)
             {
                 Panic("Kernel attempted to %s user memory at %p",
@@ -1092,21 +1091,21 @@ namespace Npk
 
             space = MySystemDomain().kernelSpace;
         }
-        NPK_ASSERT(space != nullptr);
 
         //allow hardware layer to intercept the fault, it may be mmu
         //housekeeping (manually setting A/D bits).
-        if (HwHandleMinorFaultOnMap(space->map, addr, write))
+        if (space != nullptr
+            && HwHandleMinorFaultOnMap(space->map, addr, write))
         {
             IntrsExchange(prevIntrs);
             RaiseIpl(Ipl::Interrupt);
 
-            return;
+            return PageFaultResult { NpkStatus::Success };
         }
 
         size_t attempts = 0;
         size_t memoryWaits = 0;
-        while (attempts < MaxPageFaultAttempts)
+        while (space != nullptr && attempts < MaxPageFaultAttempts)
         {
             result = AttemptPageFault(*space, addr, write, fetch);
             if (result == NpkStatus::Success)
@@ -1150,21 +1149,9 @@ namespace Npk
             attempts++;
         }
 
-        if (result != NpkStatus::Success)
-        {
-            if (probe == nullptr)
-            {
-                //TODO: user faults should send a signal instead
-                NPK_UNEXPECTED_STATUS(result, LogLevel::Error);
-                NPK_UNREACHABLE();
-            }
-            else
-                *probe = true;
-        }
-        else if (probe != nullptr)
-            *probe = false;
-
         IntrsExchange(prevIntrs);
         RaiseIpl(Ipl::Interrupt);
+
+        return PageFaultResult { result };
     }
 }
