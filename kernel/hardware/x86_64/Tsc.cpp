@@ -483,14 +483,21 @@ namespace Npk
             return;
 
         const auto sampleNs = ReadConfigUint("npk.x86.tsc_verify_ns",
-            2'000'000);
+            20'000'000);
         const auto targetPpm = ReadConfigUint("npk.x86.tsc_target_ppm", 20);
-        const auto runs = ReadConfigUint("npk.x86.tsc_verify_runs", 2);
+        const auto runs = ReadConfigUint("npk.x86.tsc_verify_runs", 3);
         const auto measured = MeasureTsc(sampleNs, targetPpm, runs);
 
         NPK_CHECK(measured.valid, );
         const auto delta = CalcDeltaPpm(tscFreq, measured.frequency);
-        NPK_ASSERT(delta + measured.errorPpm < 10'000);
+        if (delta + measured.errorPpm >= 10'000)
+        {
+            Log("TSC verification failed: %zuHz vs %zuHz, %zuppm apart "
+                "(+/- %zuppm)", LogLevel::Error, measured.frequency, tscFreq,
+                delta, measured.errorPpm);
+
+            return;
+        }
 
         auto conv = sl::ConvertUnits(measured.frequency, sl::UnitBase::Decimal);
         Log("TSC frequency verified as %zuHz (%zu.%03zu %sHz)", LogLevel::Verbose,
