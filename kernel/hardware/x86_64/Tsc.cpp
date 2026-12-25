@@ -26,7 +26,6 @@ namespace Npk
         Cpuid15,
         HypervisorLeaf,
         Measured,
-        Cpuid16,
         P0Msr,
     };
 
@@ -430,18 +429,6 @@ namespace Npk
                 tscBootSample = TakeSample();
             else
                 tscBootSample = {};
-        }
-        
-        if (freq == 0 && maxBaseLeaf >= 0x16)
-        {
-            DoCpuid(0x16, 0, leaf);
-
-            if (leaf.a != 0)
-            {
-                source = "cpuid 0x16";
-                freq = (uint64_t)leaf.a * 1'000'000;
-                outSrc = FreqSource::Cpuid16;
-            }
         }
 
         const auto conv = sl::ConvertUnits(freq, sl::UnitBase::Decimal);
