@@ -29,6 +29,11 @@ namespace Npk
      * If `probe` is non-null this fault should direct all failure paths to
      * set `*probe` instead of their usual behaviours, such that this fault is
      * otherwise unobservable (e.g. no signals fired at a process).
+     *
+     * Fetch faults are only reported if that is a useful distinction for the
+     * MMU: if the mmu has no fetch permission, fetch faults dont happen because
+     * readable implies executable.
      */
-    void DispatchPageFault(bool* probe, uintptr_t addr, bool write, bool user);
+    void DispatchPageFault(bool* probe, uintptr_t addr, bool write, bool fetch,
+        bool user);
 }

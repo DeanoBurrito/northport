@@ -86,13 +86,14 @@ namespace Npk
             {
                 const bool write = frame->ec & 0b10;
                 const bool user = frame->ec & 0b100;
+                const bool fetch = frame->ec & 0b10000;
 
                 bool isBadFault = false;
                 bool* probePtr = nullptr;
                 if (frame->jacketFlags.Has(HwExceptionFlag::BadPageFault))
                     probePtr = &isBadFault;
 
-                DispatchPageFault(probePtr, READ_CR(2), write, user);
+                DispatchPageFault(probePtr, READ_CR(2), write, fetch, user);
 
                 if (probePtr != nullptr && isBadFault)
                     SetFrameForJacket(frame, HwExceptionFlag::BadPageFault);

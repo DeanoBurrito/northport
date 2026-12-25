@@ -931,7 +931,7 @@ namespace Npk::Private
     }
 
     static NpkStatus AttemptPageFault(VmSpace& space, uintptr_t addr,
-        bool write)
+        bool write, bool fetch)
     {
         auto NeedsPrivateAmap = [](const VmRange& range) -> bool
         {
@@ -995,6 +995,14 @@ namespace Npk::Private
                 continue;
             }
 
+            if (fetch && !range->flags.Has(VmFlag::Fetch))
+            {
+                ReleaseSxMutexShared(&range->mutex);
+                EndFaultInRange(*range);
+
+                return NpkStatus::PermissionDenied;
+            }
+
             if (write && NeedsPrivateAmap(*range))
             {
                 ReleaseSxMutexShared(&range->mutex);
@@ -1027,7 +1035,8 @@ namespace Npk::Private
 
 namespace Npk
 {
-    void DispatchPageFault(bool* probe, uintptr_t addr, bool write, bool user)
+    void DispatchPageFault(bool* probe, uintptr_t addr, bool write, bool fetch,
+        bool user)
     {
         using namespace Private;
 
@@ -1099,7 +1108,7 @@ namespace Npk
         size_t memoryWaits = 0;
         while (attempts < MaxPageFaultAttempts)
         {
-            result = AttemptPageFault(*space, addr, write);
+            result = AttemptPageFault(*space, addr, write, fetch);
             if (result == NpkStatus::Success)
                 break;
 
@@ -1123,6 +1132,8 @@ namespace Npk
             case NpkStatus::BadVaddr:
                 [[fallthrough]];
             case NpkStatus::NotWritable:
+                [[fallthrough]];
+            case NpkStatus::PermissionDenied:
                 [[fallthrough]];
             case NpkStatus::InvalidArg:
                 [[fallthrough]];
