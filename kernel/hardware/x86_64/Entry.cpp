@@ -8,14 +8,32 @@ namespace Npk
 
     SL_TAGGED(cpubase, CoreLocalHeader localHeader);
 
-    static void SetFrameForJacket(TrapFrame* frame, HwExceptionFlag which)
+    static void SetFrameForJacket(TrapFrame* frame, HwExceptionFlag which,
+        NpkStatus status)
     {
         NPK_ASSERT(frame->jacketPc != nullptr);
         NPK_ASSERT(frame->jacketStack != nullptr);
 
         frame->iret.rip = (uint64_t)frame->jacketPc;
         frame->rdi = (uint64_t)frame->jacketStack;
+        frame->rsi = static_cast<uint64_t>(status);
         frame->jacketFlags = which;
+    }
+
+    static void HandleRefusedPageFault(TrapFrame* frame, uintptr_t addr,
+        const PageFaultResult& verdict)
+    {
+        if (frame->jacketFlags.Has(HwExceptionFlag::BadPageFault))
+        {
+            SetFrameForJacket(frame, HwExceptionFlag::BadPageFault,
+                verdict.status);
+        }
+        else
+        {
+            Panic("Bad kernel page fault: addr=0x%tx, ec=0x%tx, status=%u (%s)",
+                frame, addr, frame->ec, (unsigned)verdict.status,
+                StatusStr(verdict.status));
+        }
     }
 
     extern "C" void InterruptDispatch(TrapFrame* frame)
@@ -68,7 +86,10 @@ namespace Npk
 
         case 0xD: //general protection fault
             if (frame->jacketFlags.Has(HwExceptionFlag::BadIo))
-                SetFrameForJacket(frame, HwExceptionFlag::BadIo);
+            {
+                SetFrameForJacket(frame, HwExceptionFlag::BadIo,
+                    NpkStatus::InternalError);
+            }
             else
                 NotifyOfBadOp();
             suppressEoi = true;
@@ -76,7 +97,10 @@ namespace Npk
 
         case 0xE: //page fault
             if (frame->jacketFlags.Has(HwExceptionFlag::PageFault))
-                SetFrameForJacket(frame, HwExceptionFlag::PageFault);
+            {
+                SetFrameForJacket(frame, HwExceptionFlag::PageFault,
+                    NpkStatus::NotAvailable);
+            }
             else if (prevIpl != Ipl::Passive)
             {
                 Panic("Page fault at non-passive IPL, addr=0x%tx, ec=0x%tx", 
@@ -88,15 +112,12 @@ namespace Npk
                 const bool user = frame->ec & 0b100;
                 const bool fetch = frame->ec & 0b10000;
 
-                bool isBadFault = false;
-                bool* probePtr = nullptr;
-                if (frame->jacketFlags.Has(HwExceptionFlag::BadPageFault))
-                    probePtr = &isBadFault;
+                const uintptr_t addr = READ_CR(2);
+                const auto verdict = DispatchPageFault(addr, write, fetch,
+                    user);
 
-                DispatchPageFault(probePtr, READ_CR(2), write, fetch, user);
-
-                if (probePtr != nullptr && isBadFault)
-                    SetFrameForJacket(frame, HwExceptionFlag::BadPageFault);
+                if (verdict.status != NpkStatus::Success)
+                    HandleRefusedPageFault(frame, addr, verdict);
             }
             suppressEoi = true;
             break;

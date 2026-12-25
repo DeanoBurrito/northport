@@ -2232,8 +2232,8 @@ namespace Npk
      * mechanism's details. This operation is not atomic, no guarantees about
      * how much data is transferred in case of a recovery are provided.
      * Note that the `flags` argument acts as the return value of the exception
-     * hacket call: if a non-success status is returned `flags` will contain
-     * the intercepting exceptions.
+     * jacket call: if an exception was intercepted `flags` will contain it and
+     * the returned status is passed through from whatever tripped the jacket.
      */
     NpkStatus JacketedMemCopy(HwExceptionFlags& flags, void* dest,
         const void* src, size_t len);

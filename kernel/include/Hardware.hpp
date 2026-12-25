@@ -728,6 +728,18 @@ namespace Npk
 
     using HwJacketFunc = void (*)(void* arg);
 
+    /* Describes what a jacket intercepted. If `status` is a failure code,
+     * `fired` contains the exceptions that fired. On a success status, `fired`
+     * will be empty.
+     * For a `BadPageFault` exception the status is what the page fault handler
+     * returned, so the caller can act on the error code.
+     */
+    struct HwJacketResult
+    {
+        HwExceptionFlags fired;
+        NpkStatus status;
+    };
+
     /* Calls `func` passing `a`/`b`/`c` as params to it, optionally placing
      * the return value of `func` into `*r` if non-null. If a synchronous
      * exception (i.e. one occurring due to an instruction `func` executed)
@@ -748,13 +760,13 @@ namespace Npk
      * flags passed to the latest call to this function, the call to `func`
      * is intercepted. A recovery routine runs and ultimately this returns to
      * caller. If any intercepting exceptions fired, their corresponding flags
-     * are set in the returned value. If an exception fires and is not part 
-     * of the flags set it is handled normally.
+     * are set in the returned value's `fired`, and its `status` says why the
+     * exception was not resolved.
      *
      * Can be nested, returns to innermost frame.
      */
     extern "C"
-    HwExceptionFlags HwExceptionJacket(HwJacketFunc func, void* arg,
+    HwJacketResult HwExceptionJacket(HwJacketFunc func, void* arg,
         HwExceptionFlags flags);
 
     /* Returns whether an exception jacket is active on the current cpu.

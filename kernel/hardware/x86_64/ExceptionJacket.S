@@ -5,8 +5,11 @@
 
 ## using HwJacketFunc = void (*)(void* arg);
 ## 
-## HwExceptionFlags HwExceptionJacket(HwJacketFunc func, void* arg,
+## HwJacketResult HwExceptionJacket(HwJacketFunc func, void* arg,
 ##     HwExceptionFlags flags);
+##
+## HwJacketResult is { HwExceptionFlags fired; NpkStatus status; }.
+## It's 16 bytes and trivially copyable so its returned in rax:rdx.
 
 .pushsection .text
 HwExceptionJacket:
@@ -52,12 +55,15 @@ HwExceptionJacket:
     pop %r14
     pop %r15
 
-    ## Set rax to 0 since no exceptions fired.
+    ## No exceptions fired: empty flags in rax, `Success` (0) in rdx.
     xor %eax, %eax
+    xor %edx, %edx
     ret
 
 1: ## Failure path
+    ## Recovery stack pointer is in rdi, rsi contains the status to propagate.
     mov %rdi, %rsp
+    mov %esi, %edx
 
     ## The exception mask now contains the set of intercepted exceptions,
     ## leave it in rax as the return value.

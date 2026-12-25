@@ -65,11 +65,11 @@ namespace Npk
             .length = len
         };
 
-        const auto fired = HwExceptionJacket(Inner, &args, flags);
-        flags = fired;
+        const auto caught = HwExceptionJacket(Inner, &args, flags);
+        flags = caught.fired;
 
-        if (flags.Any())
-            return NpkStatus::InternalError;
+        if (caught.fired.Any())
+            return caught.status;
 
         return NpkStatus::Success;
     }
@@ -104,11 +104,11 @@ namespace Npk
             .length = len
         };
 
-        const auto fired = HwExceptionJacket(Inner, &args, flags);
-        flags = fired;
+        const auto caught = HwExceptionJacket(Inner, &args, flags);
+        flags = caught.fired;
 
-        if (flags.Any())
-            return NpkStatus::InternalError;
+        if (caught.fired.Any())
+            return caught.status;
 
         return NpkStatus::Success;
     }
@@ -165,9 +165,10 @@ namespace Npk
         if (op == JacketedOp::CompareExchange)
             sl::MemCopy(&args.out, out, sizeof(T));
 
-        flags = HwExceptionJacket(Inner, &args, flags);
-        if (flags.Any())
-            return NpkStatus::InternalError;
+        const auto caught = HwExceptionJacket(Inner, &args, flags);
+        flags = caught.fired;
+        if (caught.fired.Any())
+            return caught.status;
 
         if (out != nullptr)
             sl::MemCopy(out, &args.out, sizeof(T));
