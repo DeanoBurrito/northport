@@ -352,12 +352,15 @@ namespace Npk
             outSrc = FreqSource::UserConfig;
         }
 
-        auto pvFreq = PvClockTscFrequency();
-        if (pvFreq.HasValue())
+        if (freq == 0)
         {
-            source = "pv clock";
-            freq = *pvFreq;
-            outSrc = FreqSource::PvClock;
+            auto pvFreq = PvClockTscFrequency();
+            if (pvFreq.HasValue())
+            {
+                source = "pv clock";
+                freq = *pvFreq;
+                outSrc = FreqSource::PvClock;
+            }
         }
 
         CpuidLeaf leaf {};
