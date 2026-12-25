@@ -148,6 +148,24 @@ namespace Npk
         return sample;
     }
 
+    static RefSample TakeTightSample()
+    {
+        constexpr size_t SampleCount = 5;
+
+        RefSample best = TakeSample();
+
+        //take a bunch of samples and keep the tightest to account for vmexits,
+        //SMIs and other BS we may encounter here.
+        for (size_t i = 1; i < SampleCount; i++)
+        {
+            const auto sample = TakeSample();
+            if (sample.accuracy < best.accuracy)
+                best = sample;
+        }
+
+        return best;
+    }
+
     static TscSample DoMeasureTsc(uint64_t sampleNs)
     {
         NPK_CHECK(refTimer.which != RefTimerType::None, {});
@@ -161,10 +179,11 @@ namespace Npk
             StartPit();
         }
 
-        const auto begin = TakeSample();
-        auto end = begin;
-        while (((end.ref - begin.ref) & refTimer.counterMask) < ticks)
-            end = TakeSample();
+        const auto begin = TakeTightSample();
+        uint64_t elapsed = 0;
+        while (elapsed < ticks)
+            elapsed = (ReadRefTimer() - begin.ref) & refTimer.counterMask;
+        const auto end = TakeTightSample();
 
         if (refTimer.which == RefTimerType::Pit)
             pitLock.Unlock();
