@@ -64,6 +64,23 @@ namespace Npk
         uint64_t flags;
     };
 
+    struct SL_PACKED(Tss
+    {
+        uint32_t reserved0;
+        uint64_t rsp[3];
+        uint64_t reserved1;
+        uint64_t ist[7];
+        uint64_t reserved2;
+        uint16_t reserved3;
+        uint16_t iopbOffset;
+    });
+    static_assert(sizeof(Tss) == 104);
+    SL_ASSERT_OFFSET(Tss, rsp, 4);
+
+    constexpr uint16_t UserDataSelector = 0x20 | 3;
+    constexpr uint16_t UserCodeSelector = 0x28 | 3;
+    constexpr uint16_t TssSelector = 0x38;
+
     extern Paddr apBootPage;
     extern Paddr kernelRoot;
     extern sl::Span<uint32_t> apicIds; //indexed by software cpuid.

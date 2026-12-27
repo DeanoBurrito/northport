@@ -17,7 +17,10 @@ extern "C" char DebugEventEntry[];
 
 namespace Npk
 {
-    static const uint64_t gdt[] =
+    constexpr size_t GdtEntries = 9;
+    constexpr size_t TssGdtIndex = TssSelector / 8;
+
+    static const uint64_t gdtTemplate[GdtEntries] =
     {
         0,                     //0x00 - null entry, required by spec
         0x00AF'9B00'0000'FFFF, //0x08 - kernel code
@@ -26,14 +29,25 @@ namespace Npk
         0x00AF'F300'0000'FFFF, //0x20 - user data (for sysret)
         0x00AF'FB00'0000'FFFF, //0x28 - user code 64
         0x00AF'F300'0000'FFFF, //0x30 - user data (for sysexit)
-        0, 0                   //0x40-0x50 - TSS
+        0, 0                   //0x38 - TSS, filled per cpu
     };
-    
-    static const struct SL_PACKED(
+    static_assert(TssGdtIndex + 1 < GdtEntries);
+    static_assert(UserDataSelector == (0x20 | 3));
+    static_assert(UserCodeSelector == (0x28 | 3));
+
+    struct CpuDescriptors
     {
-        uint16_t limit = sizeof(gdt) - 1;
-        uint64_t base = reinterpret_cast<uint64_t>(&gdt[0]);
-    }) gdtr;
+        uint64_t gdt[GdtEntries];
+        Tss tss;
+    };
+
+    CPU_LOCAL(CpuDescriptors, cpuDescriptors);
+
+    struct SL_PACKED(DescriptorTableRegister
+    {
+        uint16_t limit;
+        uint64_t base;
+    });
 
     constexpr size_t IdtSize = 0x100;
 
@@ -48,11 +62,37 @@ namespace Npk
         uint64_t base = reinterpret_cast<uint64_t>(&idt[0]);
     }) idtr;
 
-    SL_NAKED_FUNC
-    static void LoadGdt()
+    static void LoadDescriptors()
     {
-        asm(R"(
-            lgdt %0
+        auto* desc = &cpuDescriptors;
+        for (size_t i = 0; i < GdtEntries; i++)
+            desc->gdt[i] = gdtTemplate[i];
+
+        desc->tss = {};
+        desc->tss.iopbOffset = sizeof(Tss); //no io permission bitmap
+
+        const uint64_t base = reinterpret_cast<uint64_t>(&desc->tss);
+        const uint64_t limit = sizeof(Tss) - 1;
+        desc->gdt[TssGdtIndex] =
+            (limit & 0xFFFF)
+            | ((base & 0xFF'FFFF) << 16)
+            | (0b1001ull << 40)
+            | (1ull << 47)
+            | ((limit & 0xF'0000) << 32)
+            | ((base & 0xFF00'0000) << 32);
+        desc->gdt[TssGdtIndex + 1] = base >> 32;
+
+        auto* header = reinterpret_cast<CoreLocalHeader*>(MyCpuLocals());
+        header->tss = &desc->tss;
+
+        const DescriptorTableRegister gdtr
+        {
+            .limit = sizeof(desc->gdt) - 1,
+            .base = reinterpret_cast<uint64_t>(desc->gdt),
+        };
+
+        asm volatile(R"(
+            lgdt (%0)
 
             mov $0x10, %%ax
             mov %%ax, %%ds
@@ -60,17 +100,18 @@ namespace Npk
             mov %%ax, %%es
             mov %%ax, %%fs
 
-            pop %%rdi
+            lea 1f(%%rip), %%rax
             push $0x08
-            push %%rdi
+            push %%rax
             lretq
-            )" :: "m"(gdtr) : "rax", "rdi");
+        1:
+            ltr %w1
+            )" :: "r"(&gdtr), "r"(TssSelector) : "rax", "memory");
     }
 
     void CommonCpuSetup()
     {
-        LoadGdt();
-        //TODO: load TSS
+        LoadDescriptors();
 
         for (size_t i = 0; i < IdtSize; i++)
         {

@@ -92,6 +92,8 @@ namespace Npk
         return 12;
     }
 
+    struct Tss;
+
     struct CoreLocalHeader
     {
         CpuId swId;
@@ -102,12 +104,14 @@ namespace Npk
         void* exceptRecoveryStack;
         IplWord ipl;
         HwExceptionFlags exceptFlags;
+        Tss* tss;
     };
     SL_ASSERT_OFFSET(CoreLocalHeader, userExitStack, 24);
     SL_ASSERT_OFFSET(CoreLocalHeader, ExceptRecoveryPc, 32);
     SL_ASSERT_OFFSET(CoreLocalHeader, exceptRecoveryStack, 40);
     SL_ASSERT_OFFSET(CoreLocalHeader, ipl, 48);
     SL_ASSERT_OFFSET(CoreLocalHeader, exceptFlags, 56);
+    SL_ASSERT_OFFSET(CoreLocalHeader, tss, 64);
 
     SL_ALWAYS_INLINE
     CpuId MyCoreId()
