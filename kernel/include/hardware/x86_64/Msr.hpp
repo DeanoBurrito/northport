@@ -24,6 +24,7 @@ namespace Npk
         LStar = 0xC0000082,
         CStar = 0xC0000083,
         SFMask = 0xC0000084,
+        FsBase = 0xC0000100,
         GsBase = 0xC0000101,
         KernelGsBase = 0xC0000102,
         PvSystemTime = 0x4B564D01,
