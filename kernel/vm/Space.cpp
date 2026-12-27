@@ -6,7 +6,16 @@ namespace Npk
 {
     constexpr HeapTag SpaceHeapTag = NPK_MAKE_HEAP_TAG("Spac");
 
+    constexpr size_t LocklessLookupAttempts = 8;
+    constexpr size_t LocklessWalkSteps = 128;
     constexpr size_t CloneProtectRanges = 32;
+
+    enum class RangeWalkResult
+    {
+        Found,
+        Missed,
+        Retry,
+    };
 
     static size_t clusterInPageCount;
     static size_t readaheadPageCount;
@@ -78,6 +87,54 @@ namespace Npk
         return nullptr;
     }
 
+    static RangeWalkResult TryLookupRangeLockless(VmRange** out, VmSpace& space,
+        uintptr_t addr)
+    {
+        const auto prevIpl = RaiseIpl(Ipl::Dpc);
+        const auto token = RcuReadLock();
+        const uint32_t seq = space.rangesSeq.BeginRead();
+
+        VmRange* found = nullptr;
+        bool overran = (seq & 1) != 0;
+        VmRange* node = nullptr;
+        if (!overran)
+            node = space.ranges.LoadRoot();
+
+        for (size_t steps = 0; node != nullptr; steps++)
+        {
+            if (steps == LocklessWalkSteps)
+            {
+                overran = true;
+                break;
+            }
+
+            const size_t length = node->length.Load(sl::Relaxed);
+            if (addr < node->base)
+                node = VmRangeTree::LoadLeft(node);
+            else if (addr - node->base >= length)
+                node = VmRangeTree::LoadRight(node);
+            else
+            {
+                found = node;
+                break;
+            }
+        }
+
+        auto outcome = RangeWalkResult::Retry;
+        if (found != nullptr && TryRefRange(*found))
+        {
+            *out = found;
+            outcome = RangeWalkResult::Found;
+        }
+        else if (!overran && !space.rangesSeq.ReadRetry(seq))
+            outcome = RangeWalkResult::Missed;
+
+        RcuReadUnlock(token);
+        LowerIpl(prevIpl);
+
+        return outcome;
+    }
+
     static bool MarkRangeDying(VmRange& range)
     {
         auto result = AcquireSxMutexExclusive(&range.mutex, sl::NoTimeout,
@@ -120,7 +177,9 @@ namespace Npk
         const size_t length = range->length.Load(sl::Relaxed);
 
         Private::BeginMappingRemovals(*range);
+        space.rangesSeq.BeginWrite();
         space.ranges.Remove(range);
+        space.rangesSeq.EndWrite();
 
         /* TODO: issue once after the loop, since only `EndMappingRemovals()`
          * has to follow the invalidation. Until then each pass covers the page
@@ -228,7 +287,7 @@ namespace Npk
         if (&link == &range->upperLink)
             first = range->amapOffset;
         else
-            first = range->offset >> PfnShift();
+            first = range->sourceOffset;
 
         return MakeBookSpan(book, first, first + count);
     }
@@ -258,6 +317,23 @@ namespace Npk
     NpkStatus Private::BeginFaultInRange(VmRange** out, VmSpace& space,
         uintptr_t addr)
     {
+        for (size_t i = 0; i < LocklessLookupAttempts; i++)
+        {
+            switch (TryLookupRangeLockless(out, space, addr))
+            {
+            case RangeWalkResult::Found:
+                return NpkStatus::Success;
+
+            case RangeWalkResult::Missed:
+                return NpkStatus::BadVaddr;
+
+            case RangeWalkResult::Retry:
+                sl::HintSpinloop();
+                break;
+            }
+        }
+
+        //writers kept changing the tree, wait them out.
         auto result = AcquireSxMutexShared(&space.rangesMutex, sl::NoTimeout,
             NPK_WAIT_LOCATION);
         if (result != NpkStatus::Success)
@@ -852,16 +928,18 @@ namespace Npk
             }
 
             vmr->source = source;
-            vmr->offset = srcOffset;
+            vmr->sourceOffset = static_cast<uint32_t>(srcOffset >> PfnShift());
             Private::LinkLayer(source->book, vmr->lowerLink, vmr);
         }
         else
         {
             vmr->source = nullptr;
-            vmr->offset = 0;
+            vmr->sourceOffset = 0;
         }
 
+        space.rangesSeq.BeginWrite();
         space.ranges.Insert(vmr);
+        space.rangesSeq.EndWrite();
         *range = vmr;
 
         ReleaseSxMutexExclusive(&space.rangesMutex);
@@ -1056,7 +1134,7 @@ namespace Npk
             latest->flags = it->flags;
             latest->advice = it->advice;
             latest->nextFaultSlotPlusOne.Store(0, sl::Relaxed);
-            latest->offset = it->offset;
+            latest->sourceOffset = it->sourceOffset;
             latest->amapOffset = it->amapOffset;
             latest->amapRef = it->amapRef;
             latest->source = it->source;

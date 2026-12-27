@@ -595,7 +595,7 @@ namespace Npk::Private
     {
         auto& src = *range.source;
         const auto window = ChooseClusterWindow(range, page);
-        const size_t baseIndex = (range.offset >> PfnShift()) + window.first;
+        const size_t baseIndex = range.sourceOffset + window.first;
         const size_t first = window.first;
 
         out.count = window.count;

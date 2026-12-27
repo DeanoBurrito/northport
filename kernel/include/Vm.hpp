@@ -42,7 +42,16 @@ namespace Npk
          */
         AmapNeedsCopy,
     };
+}
 
+template<>
+struct sl::FlagsBackingOf<Npk::VmFlag>
+{
+    using Type = uint16_t;
+};
+
+namespace Npk
+{
     using VmFlags = sl::Flags<VmFlag>;
 
     /* Advice on how soon a page is expected to be requested in main memory.
@@ -330,15 +339,15 @@ namespace Npk
          */
         VmSpace* space;
 
-        /* Flags describing the behaviour of this range.
-         */
-        VmFlags flags;
-
         /* Helps inform fault handler how the range is being accessed, can allow
          * a range to be treated as if it has `Sequential` advice even if it
          * doesn't.
          */
         sl::Atomic<uint32_t> nextFaultSlotPlusOne;
+
+        /* Flags describing the behaviour of this range.
+         */
+        VmFlags flags;
 
         /* How this range is likely to be accessed, set explicitly.
          */
@@ -363,21 +372,22 @@ namespace Npk
          */
         AmapRef amapRef;
 
-        /* Offset of this range within its referenced amap, allows efficient
-         * splitting of a range as the new ranges can continue to refer to the
-         * old amap.
+        /* Offset of this range within its referenced amap, in pages. Allows
+         * efficient splitting of a range as the new ranges can continue to
+         * refer to the old amap.
          */
-        size_t amapOffset;
+        uint32_t amapOffset;
+
+        /* Offset within the source object that this range begins at, in
+         * pages.
+         */
+        uint32_t sourceOffset;
 
         /* Source object (layer 2) providing physical pages for this range
          * if not found in layer 1 (the amap). If `source` is null, this range
          * is a zero-fill area.
          */
         VmSource* source;
-
-        /* Offset within the source object that this range begins at.
-         */
-        size_t offset;
     };
     SL_ASSERT_OFFSET(VmRange, retire, 0);
 
@@ -424,6 +434,12 @@ namespace Npk
 
         SxMutex rangesMutex;
         VmRangeTree ranges;
+
+        /* Written under `rangesMutex`, bumped whenever `ranges` is modified
+         * (not the ranges themselves, but their structure). This allows for
+         * looking up ranges locklessly.
+         */
+        sl::SeqCount rangesSeq;
 
         /* Used to synchronize page faults and clone operations on the space.
          */
