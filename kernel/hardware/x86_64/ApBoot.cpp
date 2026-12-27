@@ -13,6 +13,11 @@ namespace Npk
 {
     static sl::Span<uint64_t> savedMtrrs;
 
+    //conservative initial values, taken from the MP spec.
+    //They may be reduced by `HwInitWaking()` below.
+    static sl::TimeCount initDelay = 10_ms;
+    static sl::TimeCount sipiDelay = 300_us;
+
     static bool IsValidLapicEntry(uint32_t* outId, const sl::MadtSource& source)
     {
         using namespace sl;
@@ -122,6 +127,22 @@ namespace Npk
             SaveMtrrs(savedMtrrs);
         }
 
+        //"modern" cpus, see the exact values below, can use shorter init and
+        //sipi delays. For intel cpus it's PPro onwards, for AMD its k8 onwards.
+        //The magic values for the delays are taken from linux.
+        //Unknown cpus keep the legacy delays.
+        const CpuVendor vendor = GetCpuidVendor();
+        const size_t family = GetCpuidFamily();
+        if ((vendor == CpuVendor::Intel && family >= 0x6)
+            || (vendor == CpuVendor::Amd && family >= 0xF))
+        {
+            initDelay = 0_ms;
+            sipiDelay = 10_us;
+        }
+        Log("AP wake delays: init=%" PRIu64"us, sipi=%" PRIu64"us",
+            LogLevel::Verbose, initDelay.Rebase(sl::TimeScale::Micros).ticks,
+            sipiDelay.Rebase(sl::TimeScale::Micros).ticks);
+
         //sanity checks
         NPK_ASSERT(kernelRoot >> 32 == 0);
         NPK_ASSERT(apBootPage < 1 * MiB);
@@ -145,9 +166,6 @@ namespace Npk
 
     NpkStatus HwWakeAp(HwWakeTarget target)
     {
-        auto initDelay = 10_ms; //modern=0, old=10ms
-        auto sipiDelay = 10_ms; //modern=10us, old=300us
-
         Log("Attempting to wake cpu with lapic id=%" PRIu32, LogLevel::Verbose,
             target.lapicId);
 
@@ -156,9 +174,9 @@ namespace Npk
         if (!LastIpiSent())
             return NpkStatus::NotAvailable;
 
-        SendIpi(target.lapicId, IpiType::InitDeAssert, 0);
-        if (!LastIpiSent())
-            return NpkStatus::NotAvailable;
+        //we dont send an init de-assert here as no x86_64 cpus require it.
+        //some cpus force the level bits for INIT IPIs, so we would end up
+        //sending two of them anyway, which is a waste of time.
 
         for (size_t i = 0; i < 2; i++)
         {

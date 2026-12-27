@@ -130,6 +130,10 @@ namespace Npk
             idt[i].data[0] = (addr & 0xFFFF) | ((addr & 0xFFFF'0000) << 32);
             idt[i].data[0] |= 0x08 << 16; //kernel code selector
             idt[i].data[0] |= ((0b1110ull << 8) | (1ull << 15)) << 32; //type
+
+            //int3 and into are allowed from ring 3.
+            if (i == 0x3 || i == 0x4)
+                idt[i].data[0] |= (3ull << 13) << 32;
             idt[i].data[1] = addr >> 32;
         }
         asm("lidt %0" :: "m"(idtr));
@@ -158,8 +162,7 @@ namespace Npk
         }
         if (CpuHasFeature(CpuFeature::Umip))
             cr4 |= 1 << 11;
-        if (CpuHasFeature(CpuFeature::WriteFsGsBase))
-            cr4 |= 1 << 16; //enable fsgsbase
+        cr4 &= ~(1 << 16); //clear FSGSBASE
         if (CpuHasFeature(CpuFeature::XSave))
             cr4 |= 1 << 18; //enable xsave
         if (CpuHasFeature(CpuFeature::Smep))
@@ -263,7 +266,8 @@ namespace Npk
             virtBase);
         virtBase += lapicIdsPages << PfnShift();
 
-        NPK_ASSERT(InitBspLapic(virtBase));
+        const auto success = InitBspLapic(virtBase);
+        NPK_ASSERT(success);
         InitRefTimers(virtBase);
         TryInitPvClocks(virtBase);
         LocalPvClockInit();

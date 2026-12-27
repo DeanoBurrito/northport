@@ -4,7 +4,45 @@
 
 namespace Npk
 {
-    static void NotifyOfBadOp() { NPK_UNREACHABLE(); } //TODO: process + personas
+    constexpr uint32_t UserExitVectors = 0x2B387B;
+    constexpr uint64_t Dr6SafeAfterUser = 0xFFFF'0FF0;
+
+    constexpr const char ReservedVectorStr[] = "reserved vector";
+    constexpr const char* ExceptionNames[0x20] =
+    {
+        "divide error",
+        "debug exception",
+        "nmi",
+        "breakpoint",
+        "overflow",
+        "bound range exceeded",
+        "invalid opcode",
+        "device not available",
+        "double fault",
+        "coprocessor segment overrun",
+        "invalid tss",
+        "segment not present",
+        "stack-segment fault",
+        "general protection fault",
+        "page fault",
+        ReservedVectorStr,
+        "x87 floating-point error",
+        "alignment check",
+        "machine check",
+        "simd floating-point exception",
+        "virtualization exception",
+        "control protection exception",
+        ReservedVectorStr,
+        ReservedVectorStr,
+        ReservedVectorStr,
+        ReservedVectorStr,
+        ReservedVectorStr,
+        ReservedVectorStr,
+        "hypervisor injection exception",
+        "vmm communication exception",
+        "security exception",
+        ReservedVectorStr,
+    };
 
     SL_TAGGED(cpubase, CoreLocalHeader localHeader);
 
@@ -21,7 +59,7 @@ namespace Npk
     }
 
     static void HandleRefusedPageFault(TrapFrame* frame, uintptr_t addr,
-        const PageFaultResult& verdict)
+        const PageFaultResult& verdict, bool user)
     {
         if (frame->jacketFlags.Has(HwExceptionFlag::BadPageFault))
         {
@@ -48,41 +86,11 @@ namespace Npk
         bool suppressEoi = false;
         switch (frame->vector)
         {
-        case 0x0: //divide error
-            NotifyOfBadOp();
-            suppressEoi = true;
-            break;
-
         case 0x2: //NMI, we dont currently use these
             NPK_UNREACHABLE();
 
-        case 0x4: //overflow exception
-            NotifyOfBadOp();
-            suppressEoi = true;
-            break;
-
-        case 0x5: //BOUND range exceeded
-            NotifyOfBadOp();
-            suppressEoi = true;
-            break;
-
-        case 0x6: //invalid opcode
-            NotifyOfBadOp();
-            suppressEoi = true;
-            break;
-
-        case 0x7: //device (fpu/vpu) not available
-            NotifyOfBadOp();
-            suppressEoi = true;
-            break;
-
         case 0x8: //double fault :(
             Panic("Double fault occured", frame);
-
-        case 0xC: //stack segment fault
-            NotifyOfBadOp();
-            suppressEoi = true;
-            break;
 
         case 0xD: //general protection fault
             if (frame->jacketFlags.Has(HwExceptionFlag::BadIo))
@@ -91,7 +99,10 @@ namespace Npk
                     NpkStatus::InternalError);
             }
             else
-                NotifyOfBadOp();
+            {
+                Panic("Unhandled vector %u (%s), ec=%tu", frame, frame->vector,
+                    ExceptionNames[frame->vector], frame->ec);
+            }
             suppressEoi = true;
             break;
 
@@ -117,23 +128,13 @@ namespace Npk
                     user);
 
                 if (verdict.status != NpkStatus::Success)
-                    HandleRefusedPageFault(frame, addr, verdict);
+                    HandleRefusedPageFault(frame, addr, verdict, user);
             }
-            suppressEoi = true;
-            break;
-
-        case 0x10: //x87 error
-            NotifyOfBadOp();
             suppressEoi = true;
             break;
 
         case 0x12: //machine check exception
             HandleMachineCheckException(frame);
-            suppressEoi = true;
-            break;
-
-        case 0x13: //simd exception
-            NotifyOfBadOp();
             suppressEoi = true;
             break;
 
@@ -155,7 +156,11 @@ namespace Npk
 
         default:
             if (frame->vector < 0x20)
-                Panic("Illegal exception occurred", frame);
+            {
+                Panic("Unhandled vector %u (%s), ec=%tu", frame, frame->vector,
+                    ExceptionNames[frame->vector], frame->ec);
+            }
+
             DispatchInterrupt(frame->vector - 0x20);
             break;
         }
@@ -164,13 +169,5 @@ namespace Npk
         if (!suppressEoi)
             SignalEoi();
         LowerIpl(prevIpl);
-    }
-
-    extern "C" void SyscallDispatch()
-    {
-        IntrsOn();
-
-        IntrsOff();
-        NPK_UNREACHABLE();
     }
 }
