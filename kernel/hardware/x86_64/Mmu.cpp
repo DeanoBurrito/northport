@@ -47,21 +47,6 @@ namespace Npk
     constexpr uint64_t InvlpgbPcidValid = 1 << 1;
     constexpr uint64_t InvlpgbIncludeGlobal = 1 << 3;
 
-    static bool nxSupport;
-    static bool patSupport;
-    static bool globalPageSupport;
-    static uint64_t mmioBits;
-    static uint64_t framebufferBits;
-    static uint64_t addrMask;
-    static size_t ptLevels;
-    static size_t maxInvlpgbPages;
-
-    Paddr kernelRoot;
-    Paddr apBootPage;
-
-    static Paddr poisonPage = 0;
-    static Paddr poisonTables[5];
-
     constexpr uint8_t PtLevelShifts[] = 
     { 
         12, 
@@ -89,6 +74,21 @@ namespace Npk
         0x1000
     };
 
+    static bool nxSupport;
+    static bool patSupport;
+    static bool globalPageSupport;
+    static uint64_t mmioBits;
+    static uint64_t framebufferBits;
+    static uint64_t addrMask;
+    static size_t ptLevels;
+    static size_t maxInvlpgbPages;
+
+    Paddr kernelRoot;
+    Paddr apBootPage;
+
+    static Paddr poisonPage = 0;
+    static Paddr poisonTables[5];
+
     static PageTableConfig ptConf
     {
         .levelCount = 0, //set by `HwInitBspMmu()`.
@@ -108,6 +108,78 @@ namespace Npk
         .hasCustomExchange = false,
         .hasCustomCompareExchange = false,
     };
+
+    CPU_LOCAL(uintptr_t, static tempMapBase);
+    CPU_LOCAL(sl::Span<uint64_t>, static tempMapControl);
+
+    //maps vaddr to paddr with perms + caching mode, returns the paddr of the
+    //final level table.
+    static Paddr DoEarlyMap(InitState& state, Paddr paddr, uintptr_t vaddr,
+        MmuPermissions perms, MmuCacheMode cacheMode)
+    {
+        size_t indices[6];
+
+        indices[5] = (vaddr >> 48) & 0x1FF;
+        indices[4] = (vaddr >> 39) & 0x1FF;
+        indices[3] = (vaddr >> 30) & 0x1FF;
+        indices[2] = (vaddr >> 21) & 0x1FF;
+        indices[1] = (vaddr >> 12) & 0x1FF;
+
+        auto* pt = reinterpret_cast<uint64_t*>(kernelRoot + state.dmBase);
+
+        for (size_t i = ptLevels; i != 1; i--)
+        {
+            uint64_t* pte = &pt[indices[i]];
+
+            if ((*pte & PresentBit) == 0)
+            {
+                uint64_t value;
+                MakeIntermediatePte(&value, state.PmAlloc(), true);
+
+                COPY_PTE(pte, &value);
+            }
+
+            pt = reinterpret_cast<uint64_t*>((*pte & addrMask) + state.dmBase);
+        }
+
+        uint64_t leaf;
+        MakeLeafPte(&leaf, paddr, perms, cacheMode, true, 0);
+        COPY_PTE(&pt[indices[1]], &leaf);
+
+        return reinterpret_cast<uintptr_t>(pt) - state.dmBase;
+    }
+
+    static void SplicePoisonTable(InitState& state, Paddr table, uintptr_t vaddr,
+        size_t level)
+    {
+        size_t indices[6];
+
+        indices[5] = (vaddr >> 48) & 0x1FF;
+        indices[4] = (vaddr >> 39) & 0x1FF;
+        indices[3] = (vaddr >> 30) & 0x1FF;
+        indices[2] = (vaddr >> 21) & 0x1FF;
+        indices[1] = (vaddr >> 12) & 0x1FF;
+
+        auto* pt = reinterpret_cast<uint64_t*>(kernelRoot + state.dmBase);
+
+        for (size_t i = ptLevels; i != level + 1; i--)
+        {
+            uint64_t* pte = &pt[indices[i]];
+
+            if ((*pte & PresentBit) == 0)
+            {
+                uint64_t value;
+                MakeIntermediatePte(&value, state.PmAlloc(), true);
+                COPY_PTE(pte, &value);
+            }
+
+            pt = reinterpret_cast<uint64_t*>((*pte & addrMask) + state.dmBase);
+        }
+
+        uint64_t value;
+        MakeIntermediatePte(&value, table, true);
+        COPY_PTE(&pt[indices[level + 1]], &value);
+    }
 
     const PageTableConfig& GetPageTableConfig()
     {
@@ -335,43 +407,6 @@ namespace Npk
         NPK_UNREACHABLE();
     }
 
-    //maps vaddr to paddr with perms + caching mode, returns the paddr of the
-    //final level table.
-    static Paddr DoEarlyMap(InitState& state, Paddr paddr, uintptr_t vaddr,
-        MmuPermissions perms, MmuCacheMode cacheMode)
-    {
-        size_t indices[6];
-
-        indices[5] = (vaddr >> 48) & 0x1FF;
-        indices[4] = (vaddr >> 39) & 0x1FF;
-        indices[3] = (vaddr >> 30) & 0x1FF;
-        indices[2] = (vaddr >> 21) & 0x1FF;
-        indices[1] = (vaddr >> 12) & 0x1FF;
-
-        auto* pt = reinterpret_cast<uint64_t*>(kernelRoot + state.dmBase);
-
-        for (size_t i = ptLevels; i != 1; i--)
-        {
-            uint64_t* pte = &pt[indices[i]];
-
-            if ((*pte & PresentBit) == 0)
-            {
-                uint64_t value;
-                MakeIntermediatePte(&value, state.PmAlloc(), true);
-
-                COPY_PTE(pte, &value);
-            }
-
-            pt = reinterpret_cast<uint64_t*>((*pte & addrMask) + state.dmBase);
-        }
-
-        uint64_t leaf;
-        MakeLeafPte(&leaf, paddr, perms, cacheMode, true, 0);
-        COPY_PTE(&pt[indices[1]], &leaf);
-
-        return reinterpret_cast<uintptr_t>(pt) - state.dmBase;
-    }
-
     uintptr_t HwInitBspMmu(InitState& state)
     {
         ptLevels = 4;
@@ -455,6 +490,70 @@ namespace Npk
         sysDomain0.kernelMap = HwCreateKernelMap(state, kernelRoot);
 
         return state.vmAllocHead;
+    }
+
+    void HwEarlyMap(InitState& state, Paddr paddr, uintptr_t vaddr,
+        MmuPermissions perms, MmuCacheMode mode)
+    {
+        DoEarlyMap(state, paddr, vaddr, perms, mode);
+    }
+
+    void HwEarlyMapPoison(InitState& state, Paddr paddr, uintptr_t vaddr,
+        size_t length)
+    {
+        if (poisonPage == 0) //lazy init
+        {
+            poisonPage = paddr;
+
+            for (size_t level = 1; level < ptLevels; level++)
+            {
+                const Paddr table = state.PmAlloc();
+                auto* ptes = reinterpret_cast<uint64_t*>(table + state.dmBase);
+
+                for (size_t i = 0; i < PtEntries; i++)
+                {
+                    if (level == 1)
+                        MakeLeafPte(&ptes[i], paddr, {}, {}, true, 0);
+                    else
+                        MakeIntermediatePte(&ptes[i], poisonTables[level - 2],
+                            true);
+                }
+
+                poisonTables[level - 1] = table;
+            }
+        }
+        NPK_ASSERT(poisonPage == paddr);
+
+        constexpr auto TableSpan = [](size_t level) -> uintptr_t
+        {
+            return 1ull << (12 + 9 * level);
+        };
+
+        const uintptr_t end = vaddr + length;
+        while (vaddr < end)
+        {
+            size_t level = 0;
+            for (size_t i = 1; i < ptLevels; i++)
+            {
+                const uintptr_t span = TableSpan(i);
+
+                if ((vaddr & (span - 1)) != 0 || vaddr + span > end)
+                    break;
+
+                level = i;
+            }
+
+            if (level == 0)
+            {
+                DoEarlyMap(state, poisonPage, vaddr, {}, {});
+
+                vaddr += PageSize();
+                continue;
+            }
+
+            SplicePoisonTable(state, poisonTables[level - 1], vaddr, level);
+            vaddr += TableSpan(level);
+        }
     }
 
     void HwCompleteBspMmuInit()
@@ -549,9 +648,6 @@ namespace Npk
         return NpkStatus::Success;
     }
 
-    CPU_LOCAL(uintptr_t, static tempMapBase);
-    CPU_LOCAL(sl::Span<uint64_t>, static tempMapControl);
-
     NpkStatus HwSetTempMap(void* token, uintptr_t base, size_t slots)
     {
         if (*tempMapBase != 0 || !tempMapControl->Empty())
@@ -575,102 +671,6 @@ namespace Npk
         INVLPG(vaddr);
 
         return reinterpret_cast<void*>(vaddr);
-    }
-
-    void HwEarlyMap(InitState& state, Paddr paddr, uintptr_t vaddr,
-        MmuPermissions perms, MmuCacheMode mode)
-    {
-        DoEarlyMap(state, paddr, vaddr, perms, mode);
-    }
-
-    static void SplicePoisonTable(InitState& state, Paddr table, uintptr_t vaddr,
-        size_t level)
-    {
-        size_t indices[6];
-
-        indices[5] = (vaddr >> 48) & 0x1FF;
-        indices[4] = (vaddr >> 39) & 0x1FF;
-        indices[3] = (vaddr >> 30) & 0x1FF;
-        indices[2] = (vaddr >> 21) & 0x1FF;
-        indices[1] = (vaddr >> 12) & 0x1FF;
-
-        auto* pt = reinterpret_cast<uint64_t*>(kernelRoot + state.dmBase);
-
-        for (size_t i = ptLevels; i != level + 1; i--)
-        {
-            uint64_t* pte = &pt[indices[i]];
-
-            if ((*pte & PresentBit) == 0)
-            {
-                uint64_t value;
-                MakeIntermediatePte(&value, state.PmAlloc(), true);
-                COPY_PTE(pte, &value);
-            }
-
-            pt = reinterpret_cast<uint64_t*>((*pte & addrMask) + state.dmBase);
-        }
-
-        uint64_t value;
-        MakeIntermediatePte(&value, table, true);
-        COPY_PTE(&pt[indices[level + 1]], &value);
-    }
-
-    void HwEarlyMapPoison(InitState& state, Paddr paddr, uintptr_t vaddr,
-        size_t length)
-    {
-        if (poisonPage == 0) //lazy init
-        {
-            poisonPage = paddr;
-
-            for (size_t level = 1; level < ptLevels; level++)
-            {
-                const Paddr table = state.PmAlloc();
-                auto* ptes = reinterpret_cast<uint64_t*>(table + state.dmBase);
-
-                for (size_t i = 0; i < PtEntries; i++)
-                {
-                    if (level == 1)
-                        MakeLeafPte(&ptes[i], paddr, {}, {}, true, 0);
-                    else
-                        MakeIntermediatePte(&ptes[i], poisonTables[level - 2],
-                            true);
-                }
-
-                poisonTables[level - 1] = table;
-            }
-        }
-        NPK_ASSERT(poisonPage == paddr);
-
-        constexpr auto TableSpan = [](size_t level) -> uintptr_t
-        {
-            return 1ull << (12 + 9 * level);
-        };
-
-        const uintptr_t end = vaddr + length;
-        while (vaddr < end)
-        {
-            size_t level = 0;
-            for (size_t i = 1; i < ptLevels; i++)
-            {
-                const uintptr_t span = TableSpan(i);
-
-                if ((vaddr & (span - 1)) != 0 || vaddr + span > end)
-                    break;
-
-                level = i;
-            }
-
-            if (level == 0)
-            {
-                DoEarlyMap(state, poisonPage, vaddr, {}, {});
-
-                vaddr += PageSize();
-                continue;
-            }
-
-            SplicePoisonTable(state, poisonTables[level - 1], vaddr, level);
-            vaddr += TableSpan(level);
-        }
     }
 
     HwAddressRange HwGetUserAddressRange()
@@ -703,41 +703,6 @@ namespace Npk
     sl::Span<const HwDirectMapSegment> HwGetDirectMapSegments()
     {
         return {};
-    }
-
-    void HwFlushTlb(Asid asid, uintptr_t base, size_t length)
-    {
-        //TODO: once PCIDs are in we'll need the code below for the case of
-        //AsidNone being passed as `asid`, meaning it must affect all spaces.
-        //Otherwise we can use invlpcid (type 0) to save some parts of the tlb
-        //(hopefully).
-        (void)asid;
-
-        const uintptr_t top = base + length;
-        base = AlignDownPage(base);
-
-        while (base < top)
-        {
-            INVLPG(base);
-            base += PageSize();
-        }
-    }
-
-    void HwFlushTlbAll(Asid asid)
-    {
-        (void)asid;
-
-        if (globalPageSupport)
-        {
-            const uint64_t cr4 = READ_CR(4);
-            WRITE_CR(4, cr4 & ~Cr4Pge);
-            WRITE_CR(4, cr4);
-
-            return;
-        }
-
-        const uint64_t prev = READ_CR(3);
-        WRITE_CR(3, prev);
     }
 
     bool HwHasBroadcastInvalidate()
@@ -782,5 +747,40 @@ namespace Npk
         //as a starter.
 
         return 64;
+    }
+
+    void HwFlushTlb(Asid asid, uintptr_t base, size_t length)
+    {
+        //TODO: once PCIDs are in we'll need the code below for the case of
+        //AsidNone being passed as `asid`, meaning it must affect all spaces.
+        //Otherwise we can use invlpcid (type 0) to save some parts of the tlb
+        //(hopefully).
+        (void)asid;
+
+        const uintptr_t top = base + length;
+        base = AlignDownPage(base);
+
+        while (base < top)
+        {
+            INVLPG(base);
+            base += PageSize();
+        }
+    }
+
+    void HwFlushTlbAll(Asid asid)
+    {
+        (void)asid;
+
+        if (globalPageSupport)
+        {
+            const uint64_t cr4 = READ_CR(4);
+            WRITE_CR(4, cr4 & ~Cr4Pge);
+            WRITE_CR(4, cr4);
+
+            return;
+        }
+
+        const uint64_t prev = READ_CR(3);
+        WRITE_CR(3, prev);
     }
 }
