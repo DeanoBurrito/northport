@@ -1,8 +1,12 @@
 #pragma once
 
 /* This red-black tree implementation is copied directly from managarm/frigg.
- * It's had formatting changes and is otherwise identical to the original, the
- * license for the original code is listed below:
+ * It's had formatting changes and one functional change: links are now atomic
+ * pointers, read with acquire semantics and written as releases.
+ * The comparator is now constructor where it's used rather than stored,
+ * so it must be stateless.
+ *
+ * License for the original code is listed below:
  *
  * ----------------------------------------------------------------------------
  * Copyright 2014-2021 Managarm Contributors
@@ -28,6 +32,7 @@
 
 #include "Compiler.hpp"
 #include "CppUtils.hpp"
+#include "Atomic.hpp"
 
 namespace sl
 {
@@ -49,8 +54,8 @@ struct HookStruct {
 	HookStruct &operator= (const HookStruct &other) = delete;
 
 	void *parent;
-	void *left;
-	void *right;
+	Atomic<void *> left;
+	Atomic<void *> right;
 	void *predecessor;
 	void *successor;
 	ColorType color;
@@ -78,16 +83,30 @@ protected:
 		return &(item->*Member);
 	}
 
+	static void StoreLink(Atomic<void *> &link, void *value) {
+		link.Store(value, Release);
+	}
+
 public:
+	T *LoadRoot() const {
+		return static_cast<T *>(root.Load(Acquire));
+	}
+	static T *LoadLeft(T *item) {
+		return static_cast<T *>(h(item)->left.Load(Acquire));
+	}
+	static T *LoadRight(T *item) {
+		return static_cast<T *>(h(item)->right.Load(Acquire));
+	}
+
 	static T *GetParent(T *item) {
 		return static_cast<T *>(h(item)->parent);
 	}
 
 	static T *GetLeft(T *item) {
-		return static_cast<T *>(h(item)->left);
+		return static_cast<T *>(h(item)->left.Load(Relaxed));
 	}
 	static T *GetRight(T *item) {
-		return static_cast<T *>(h(item)->right);
+		return static_cast<T *>(h(item)->right.Load(Relaxed));
 	}
 
 	static T *Predecessor(T *item) {
@@ -98,7 +117,7 @@ public:
 	}
 
 	T *GetRoot() {
-		return static_cast<T *>(root);
+		return static_cast<T *>(root.Load(Relaxed));
 	}
 
 private:
@@ -132,14 +151,14 @@ public:
 
 protected:
 	void InsertRoot(T *node) {
-		root = node;
+		StoreLink(root, node);
 
 		AggregateNode(node);
 		FixInsert(node);
 	}
 
 	void InsertLeft(T *parent, T *node) {
-		h(parent)->left = node;
+		StoreLink(h(parent)->left, node);
 		h(node)->parent = parent;
 
 		T *pred = Predecessor(parent);
@@ -155,7 +174,7 @@ protected:
 	}
 
 	void InsertRight(T *parent, T *node) {
-		h(parent)->right = node;
+		StoreLink(h(parent)->right, node);
 		h(node)->parent = parent;
 
 		T *succ = Successor(parent);
@@ -246,20 +265,20 @@ private:
 		T *right = GetRight(node);
 
 		if(parent == nullptr) {
-			root = replacement;
+			StoreLink(root, replacement);
 		}else if(node == GetLeft(parent)) {
-			h(parent)->left = replacement;
+			StoreLink(h(parent)->left, replacement);
 		}else{
-			h(parent)->right = replacement;
+			StoreLink(h(parent)->right, replacement);
 		}
 		h(replacement)->parent = parent;
 		h(replacement)->color = h(node)->color;
 
-		h(replacement)->left = left;
+		StoreLink(h(replacement)->left, left);
 		if(left)
 			h(left)->parent = replacement;
 
-		h(replacement)->right = right;
+		StoreLink(h(replacement)->right, right);
 		if(right)
 			h(right)->parent = replacement;
 
@@ -270,8 +289,8 @@ private:
 		if(Successor(node))
 			h(Successor(node))->predecessor = replacement;
 
-		h(node)->left = nullptr;
-		h(node)->right = nullptr;
+		StoreLink(h(node)->left, nullptr);
+		StoreLink(h(node)->right, nullptr);
 		h(node)->parent = nullptr;
 		h(node)->predecessor = nullptr;
 		h(node)->successor = nullptr;
@@ -298,17 +317,17 @@ private:
 
 		T *parent = GetParent(node);
 		if(!parent) {
-			root = child;
+			StoreLink(root, child);
 		}else if(GetLeft(parent) == node) {
-			h(parent)->left = child;
+			StoreLink(h(parent)->left, child);
 		}else{
-			h(parent)->right = child;
+			StoreLink(h(parent)->right, child);
 		}
 		if(child)
 			h(child)->parent = parent;
 
-		h(node)->left = nullptr;
-		h(node)->right = nullptr;
+		StoreLink(h(node)->left, nullptr);
+		StoreLink(h(node)->right, nullptr);
 		h(node)->parent = nullptr;
 		h(node)->predecessor = nullptr;
 		h(node)->successor = nullptr;
@@ -401,17 +420,17 @@ private:
 
 		if(v != nullptr)
 			h(v)->parent = u;
-		h(u)->right = v;
+		StoreLink(h(u)->right, v);
 		h(u)->parent = n;
-		h(n)->left = u;
+		StoreLink(h(n)->left, u);
 		h(n)->parent = w;
 
 		if(w == nullptr) {
-			root = n;
+			StoreLink(root, n);
 		}else if(GetLeft(w) == u) {
-			h(w)->left = n;
+			StoreLink(h(w)->left, n);
 		}else{
-			h(w)->right = n;
+			StoreLink(h(w)->right, n);
 		}
 
 		AggregateNode(u);
@@ -425,17 +444,17 @@ private:
 
 		if(v != nullptr)
 			h(v)->parent = u;
-		h(u)->left = v;
+		StoreLink(h(u)->left, v);
 		h(u)->parent = n;
-		h(n)->right = u;
+		StoreLink(h(n)->right, u);
 		h(n)->parent = w;
 
 		if(w == nullptr) {
-			root = n;
+			StoreLink(root, n);
 		}else if(GetLeft(w) == u) {
-			h(w)->left = n;
+			StoreLink(h(w)->left, n);
 		}else{
-			h(w)->right = n;
+			StoreLink(h(w)->right, n);
 		}
 
 		AggregateNode(u);
@@ -458,7 +477,7 @@ public:
 
 private:
 	bool CheckInvariant() {
-		if(!root)
+		if(!GetRoot())
 			return true;
 
 		int blackDepth;
@@ -518,7 +537,7 @@ private:
 	}
 
 private:
-	void *root;
+	Atomic<void *> root;
 };
 
 template<typename T, HookStruct T:: *Member, typename L, typename A>

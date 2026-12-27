@@ -4,7 +4,13 @@
 
 namespace sl
 {
-    template<typename T, typename BackingInt = unsigned long, 
+    template<typename T>
+    struct FlagsBackingOf
+    {
+        using Type = unsigned long;
+    };
+
+    template<typename T, typename BackingInt = typename FlagsBackingOf<T>::Type,
         unsigned Alignment = alignof(BackingInt)>
     struct SL_PACKED(alignas(Alignment) Flags
     {
