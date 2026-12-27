@@ -51,6 +51,10 @@ InterruptEntry:
     push %r14
     push %r15
 
+    ## To keep the per-vector stubs sized for 16 bytes, they push the vector
+    ## an imm8 that gets sign extended: so we clean it up here.
+    andq $0xFF, 120(%rsp)
+
     mov %cs, %ax
     cmp $0x8, %ax
     je 1f
@@ -110,6 +114,7 @@ _EndOfInterruptEntry:
 ## No funny handling needed for debugger entries, since they are only called
 ## kernel code.
 DebugEventEntry:
+    clac
     push %rbx
     push %rcx
     push %rdx
@@ -188,7 +193,12 @@ _EndOfBadSysCallEntry:
     .size VectorStub\vector,(_EndOfVectorStub\vector - VectorStub\vector)
     .align 0x10
 
+    ## Each entry starts with `clac` and to keep the stub within 16 bytes the
+    ## vector is pushed using the imm8 form (we clean this up later in the
+    ## common handler).
+
     VectorStub\vector:
+    clac
     .if \vector < 32
         .if ((1 << \vector) & 0x60227D00) == 0
             sub $8, %rsp
@@ -196,7 +206,7 @@ _EndOfBadSysCallEntry:
     .else
         sub $8, %rsp
     .endif
-    push $\vector
+    .byte 0x6A, \vector
     jmp InterruptEntry
     _EndOfVectorStub\vector:
 .endm

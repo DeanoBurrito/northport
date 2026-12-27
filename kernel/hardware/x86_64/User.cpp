@@ -1,3 +1,5 @@
+#include <hardware/x86_64/Private.hpp>
+#include <hardware/x86_64/Cpuid.hpp>
 #include <Hardware.hpp>
 #include <Vm.hpp>
 #include <lib/Maths.hpp>
@@ -5,6 +7,11 @@
 namespace Npk
 {
     constexpr HeapTag UserHeapTag = NPK_MAKE_HEAP_TAG("User");
+    constexpr size_t FxSaveSize = 512;
+    constexpr uint64_t Xcr0X87 = 1 << 0;
+    constexpr uint64_t Xcr0Sse = 1 << 1;
+    constexpr uint64_t Xcr0Avx = 1 << 2;
+    constexpr uint64_t Xcr0Avx512 = 0b111 << 5;
 
     struct UserFrame
     {
@@ -33,6 +40,57 @@ namespace Npk
             uint64_t userSp;
         } syscall;
     };
+
+    static size_t extendedSize;
+    static bool useXsave;
+
+    void InitLocalExtendedState()
+    {
+        asm volatile("fninit");
+
+        size_t size = FxSaveSize;
+        useXsave = CpuHasFeature(CpuFeature::XSave);
+
+        if (useXsave)
+        {
+            Log("XSAVE is supported.", LogLevel::Trace);
+
+            CpuidLeaf leaf {};
+            DoCpuid(0xD, 0, leaf);
+            const uint64_t supported = leaf.a
+                | (static_cast<uint64_t>(leaf.d) << 32);
+
+            uint64_t xcr0 = Xcr0X87 | Xcr0Sse;
+            if (supported & Xcr0Avx)
+            {
+                xcr0 |= Xcr0Avx;
+                Log("AVX extended state is enabled.", LogLevel::Trace);
+            }
+
+            if ((supported & Xcr0Avx512) == Xcr0Avx512 && (xcr0 & Xcr0Avx))
+            {
+                xcr0 |= Xcr0Avx512;
+                Log("AVX512 extended state is enabled.", LogLevel::Trace);
+            }
+
+            asm volatile("xsetbv" :: "c"(0), "a"(static_cast<uint32_t>(xcr0)),
+                "d"(static_cast<uint32_t>(xcr0 >> 32)));
+
+            DoCpuid(0xD, 0, leaf);
+            size = leaf.b;
+            Log("Extended state: xcr0=0x%" PRIx64", area=%zu bytes",
+                LogLevel::Info, xcr0, size);
+        }
+        else
+        {
+            Log("XSAVE not supported, falling back to FXSAVE and no AVX state.",
+                LogLevel::Trace);
+        }
+
+        //cpus are expected to be uniform.
+        NPK_ASSERT(extendedSize == 0 || extendedSize == size);
+        extendedSize = size;
+    }
 
     void HwPrimeUserContext(HwUserContext* context, uintptr_t entry, 
         uintptr_t arg, uintptr_t stack)

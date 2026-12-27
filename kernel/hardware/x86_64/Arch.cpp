@@ -19,6 +19,8 @@ namespace Npk
 {
     constexpr size_t GdtEntries = 9;
     constexpr size_t TssGdtIndex = TssSelector / 8;
+    constexpr size_t ClacLength = 3;
+    constexpr uint64_t SyscallFlagsMask = 0x4'7700; //TF, IF, DF, IOPL, NT, AC
 
     static const uint64_t gdtTemplate[GdtEntries] =
     {
@@ -113,12 +115,18 @@ namespace Npk
     {
         LoadDescriptors();
 
+        //each stub starts with a `clac`, which we skip if SMAP isn't available.
+        size_t stubOffset = 0;
+        if (!CpuHasFeature(CpuFeature::Smap))
+            stubOffset = ClacLength;
+
         for (size_t i = 0; i < IdtSize; i++)
         {
-
             uint64_t addr = (uintptr_t)InterruptStubsBegin + i * 16;
             if (i == DebugEventVector)
                 addr = (uintptr_t)DebugEventEntry;
+
+            addr += stubOffset;
             idt[i].data[0] = (addr & 0xFFFF) | ((addr & 0xFFFF'0000) << 32);
             idt[i].data[0] |= 0x08 << 16; //kernel code selector
             idt[i].data[0] |= ((0b1110ull << 8) | (1ull << 15)) << 32; //type
@@ -131,7 +139,7 @@ namespace Npk
         cr0 &= ~(1 << 29); //clear NW
         cr0 |= 1 << 16; //set WP
         cr0 |= 1 << 5; //set NE
-        cr0 |= 1 << 3; //set TS (tbh it doesnt matter at this stage)
+        cr0 &= ~(1 << 3); //clear TS, extended state is never switched lazily
         cr0 &= ~(1 << 2); //clear EM
         cr0 |= 1 << 1; //set MP
         WRITE_CR(0, cr0);
@@ -178,7 +186,7 @@ namespace Npk
             WriteMsr(Msr::Star, ((0x18ull | 3) << 48) | (0x8ull << 32));
             WriteMsr(Msr::LStar, reinterpret_cast<uint64_t>(SysCallEntry));
             WriteMsr(Msr::CStar, reinterpret_cast<uint64_t>(BadSysCallEntry));
-            WriteMsr(Msr::SFMask, 1 << 9); //will disable intrs on syscall entry
+            WriteMsr(Msr::SFMask, SyscallFlagsMask);
 
             Log("Setup for syscall/sysret: star=0x%tx, lstar=0x%tx, "
                 "cstar=0x%tx, sfmask=0x%tx",
@@ -187,8 +195,7 @@ namespace Npk
         }
 
         //TODO: PAT setup
-        //TODO: fixups: sse, xsave
-        
+        InitLocalExtendedState();
         InitMachineChecking();
     }
 

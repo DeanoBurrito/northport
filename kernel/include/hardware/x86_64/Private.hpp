@@ -92,4 +92,6 @@ namespace Npk
     void HandleAlarmInterrupt();
     void HandleDebugException(TrapFrame* frame, bool int3);
     void HandleMachineCheckException(TrapFrame* frame);
+
+    void InitLocalExtendedState();
 }
