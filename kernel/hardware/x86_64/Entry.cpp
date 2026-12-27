@@ -61,7 +61,14 @@ namespace Npk
     static void HandleRefusedPageFault(TrapFrame* frame, uintptr_t addr,
         const PageFaultResult& verdict, bool user)
     {
-        if (frame->jacketFlags.Has(HwExceptionFlag::BadPageFault))
+        const bool transient = verdict.status == NpkStatus::Shortage
+            || verdict.status == NpkStatus::Retry;
+
+        if (user && transient)
+            SetUserRetryExit(frame);
+        else if (user)
+            SetUserExceptionExit(frame, addr, verdict.status);
+        else if (frame->jacketFlags.Has(HwExceptionFlag::BadPageFault))
         {
             SetFrameForJacket(frame, HwExceptionFlag::BadPageFault,
                 verdict.status);

@@ -5,10 +5,12 @@
 .global SysCallEntry
 .global SysEnterEntry
 .global BadSysCallEntry
+.global UserEnterAsm
+.global UserExitResume
 
 .extern KernelEntry
 .extern InterruptDispatch
-.extern SyscallDispatch
+.extern UserInterruptReturn
 .extern DebugEventOccurred
 
 .type RealEntry, @function
@@ -21,6 +23,10 @@
 .size SysCallEntry, (_EndOfSysCallEntry - SysCallEntry)
 .type BadSysCallEntry, @function
 .size BadSysCallEntry, (_EndOfBadSysCallEntry - BadSysCallEntry)
+.type UserEnterAsm, @function
+.size UserEnterAsm, (_EndOfUserEnterAsm - UserEnterAsm)
+.type UserExitResume, @function
+.size UserExitResume, (_EndOfUserExitResume - UserExitResume)
 
 .pushsection .bss
 .balign 0x1000
@@ -55,16 +61,16 @@ InterruptEntry:
     ## an imm8 that gets sign extended: so we clean it up here.
     andq $0xFF, 120(%rsp)
 
-    mov %cs, %ax
-    cmp $0x8, %ax
-    je 1f
+    pushq $0
+    mov %ds, 0(%rsp)
+    mov %es, 2(%rsp)
+    testb $3, 152(%rsp)
+    jz 1f
     swapgs
+    xor %eax, %eax
+    mov %eax, %ds
+    mov %eax, %es
 1:
-    mov $0x10, %ax
-    mov %ax, %ds
-    mov %ax, %es
-
-    sub $8, %rsp
     pushq %gs:32
     pushq %gs:40
     pushq %gs:56
@@ -77,19 +83,29 @@ InterruptEntry:
     cld
     call InterruptDispatch
 
+    testb $3, 176(%rsp)
+    jz 2f
+    mov %rsp, %rdi
+    call UserInterruptReturn
+    test %rax, %rax
+    jz 2f
+    mov %rax, %rsp
+    jmp UserExitResume
+2:
     pop %rax
     mov %rax, %gs:56
     pop %rax
     mov %rax, %gs:40
     pop %rax
     mov %rax, %gs:32
-    add $8, %rsp
 
-    mov 144(%rsp), %ax
-    cmp $0x8, %ax
-    je 1f
+    testb $3, 152(%rsp)
+    jz 1f
+    mov 0(%rsp), %ds
+    mov 2(%rsp), %es
     swapgs
 1:
+    add $8, %rsp
 
     pop %r15
     pop %r14
@@ -146,42 +162,112 @@ DebugEventEntry:
     iretq
 _EndOfDebugEventEntry:
 
+## SFMASK has cleared AC and IF for us, offsets into local storage and the live
+## activation store as enforced in User.cpp.
 SysCallEntry:
-    ## get kernel values into segment registers (not necessary, but I like to
-    ## know what they contain). The `syscall` instruction does smush values into
-    ## the descriptor cache of %SS - see my previous comment.
     swapgs
-    mov $0x10, %rbp
-    mov %bp, %ss
-    mov %bp, %ds
-    mov %bp, %es
-    mov %bp, %fs
-
-    mov %rsp, %r12 ## backup user sp
+    mov %rsp, %gs:72
     mov %gs:24, %rsp
-    pop %rbx ## previously saved return address
-    pop %rbp ## previously saved buffer for exit frame details
+    push %rax
+    mov %gs:64, %rax
 
-    ## Save syscall arguments
-    mov %rax, 0x08(%rbp)
-    mov %rdi, 0x10(%rbp)
-    mov %rsi, 0x18(%rbp)
-    mov %rdx, 0x20(%rbp)
-    mov %r10, 0x28(%rbp)
-    mov %r8,  0x30(%rbp)
-    mov %r9,  0x38(%rbp)
+    mov %rbx, 8(%rax)
+    mov %rcx, 16(%rax)
+    mov %rdx, 24(%rax)
+    mov %rsi, 32(%rax)
+    mov %rdi, 40(%rax)
+    mov %rbp, 48(%rax)
+    mov %r8, 56(%rax)
+    mov %r9, 64(%rax)
+    mov %r10, 72(%rax)
+    mov %r11, 80(%rax)
+    mov %r12, 88(%rax)
+    mov %r13, 96(%rax)
+    mov %r14, 104(%rax)
+    mov %r15, 112(%rax)
+    pop %rbx
+    mov %rbx, 0(%rax)
+    mov %rbx, 168(%rax)
 
-    ## user pc, populated by `syscall` instruction
-    mov %rcx, 0x40(%rbp)
-    ## user sp, backed up earlier
-    mov %r12, 0x48(%rbp)
-    ## see `enum class HwUserExitType` for what this means
-    movq $3,  0x00(%rbp)
-    push %rsp
+    ## rcx and r11 hold the user rip and rflags (see spec).
+    mov %rcx, 120(%rax)
+    mov %gs:72, %rbx
+    mov %rbx, 128(%rax)
+    mov %r11, 136(%rax)
 
-    push %rbx
-    ret
+    movq $1, 160(%rax) ## HwUserExitType::Syscall
+
+    ## syscall discards the user's ss and sysret loads the user data selector,
+    ## so that is what is saved.
+    movw $(0x20 | 3), 188(%rax)
+    mov %ds, 190(%rax)
+    mov %es, 192(%rax)
+    xor %ebx, %ebx
+    mov %ebx, %ds
+    mov %ebx, %es
+    mov %ebx, %ss
+    jmp UserExitResume
 _EndOfSysCallEntry:
+
+## void* UserEnterAsm(UserActivationState* state)
+UserEnterAsm:
+    push %rbx
+    push %rbp
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+
+    mov %rsp, %rax
+    and $~0xF, %rsp
+
+    push %rax
+    push %rdi
+    mov %rsp, %gs:24
+    mov %gs:80, %rax
+    mov %rsp, 4(%rax)
+    mov %rdi, %gs:64
+
+    movzwl 188(%rdi), %eax
+    push %rax
+    pushq 128(%rdi)
+    pushq 136(%rdi)
+    pushq $(0x28 | 3)
+    pushq 120(%rdi)
+
+    mov 190(%rdi), %ds
+    mov 192(%rdi), %es
+    swapgs
+    mov 0(%rdi), %rax
+    mov 8(%rdi), %rbx
+    mov 16(%rdi), %rcx
+    mov 24(%rdi), %rdx
+    mov 32(%rdi), %rsi
+    mov 48(%rdi), %rbp
+    mov 56(%rdi), %r8
+    mov 64(%rdi), %r9
+    mov 72(%rdi), %r10
+    mov 80(%rdi), %r11
+    mov 88(%rdi), %r12
+    mov 96(%rdi), %r13
+    mov 104(%rdi), %r14
+    mov 112(%rdi), %r15
+    mov 40(%rdi), %rdi
+    iretq
+_EndOfUserEnterAsm:
+
+## Entered with %rsp at the kernel resume frame, interrupts disabled, the
+## kernel gs base loaded and null ds, es and ss.
+UserExitResume:
+    mov 8(%rsp), %rsp
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbp
+    pop %rbx
+    ret
+_EndOfUserExitResume:
 
 BadSysCallEntry:
 ud2

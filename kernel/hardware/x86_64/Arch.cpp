@@ -96,7 +96,7 @@ namespace Npk
         asm volatile(R"(
             lgdt (%0)
 
-            mov $0x10, %%ax
+            xor %%eax, %%eax
             mov %%ax, %%ds
             mov %%ax, %%ss
             mov %%ax, %%es
@@ -210,6 +210,8 @@ namespace Npk
         tls->currThread = nullptr;
         tls->ExceptRecoveryPc = nullptr;
         tls->ipl = static_cast<IplWord>(Ipl::Passive);
+        tls->enteredState = nullptr;
+        tls->extendedOwner = nullptr;
 
         WriteMsr(Msr::GsBase, where);
         Log("Cpu %zu locals at %p", LogLevel::Info, softwareId, tls);

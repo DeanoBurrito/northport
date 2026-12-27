@@ -151,16 +151,17 @@ namespace Npk
     struct HwThreadContext;
 
     /* Opaque type. Represents the blackbox that is userspace, including any
-     * resources required to manage, enter, and exit it. There is no binding
-     * between a kernel thread and a particular `HwUserContext`, the user
-     * context is implicitly relevant inside of calls to `HwEnterUserContext()`.
+     * resources required to manage, enter, and exit it. A user context is
+     * implicitly bound to the kernel thread that created it, although a thread
+     * can have multiple user contexts at once, they can only be managed by the
+     * thread that created them, and only one context can be entered at once.
+     * A user context is referenced implicitly once entered via
+     * `HwEnterUserContext()`.
      *
      * Note that a user context by itself is useless and trying to enter it will
      * abort. At least one `HwUserActivation` must exist for the user context
      * to be enterable. The activation contains the register image and execution
      * environment needed for the cpu to continue executing in userspace.
-     *
-     * TODO: better docs!
      */
     struct HwUserContext;
 
@@ -179,20 +180,21 @@ namespace Npk
          */
         InvalidEntryState = 0,
 
-        /* User context indicated it has finished. The subtype field contains
-         * an optional error code. The exact meaning of the error code is up
-         * to the user code and it's source code should be consulted for
-         * specific meanings.
-         */
-        Exit = 1,
-
-        /* Enum value of `2` is currently unused and reserved for future use.
-         */
-
         /* The user context is requesting to run a privileged function.
          * The subtype field indicates the function number.
          */
-        Syscall = 3,
+        Syscall = 1,
+
+        /* The user context caused a synchronous exception taht the kernel did
+         * not resolve transparently. The subtype field is the arch specific
+         * exception number.
+         */
+        Exception = 2,
+
+        /* The user context was forced to exit due to a kernel context switch,
+         * it can be entered again without further action.
+         */
+        Preempted = 3,
     };
 
     /* Provides a complete description of why a user context returned to the 
@@ -202,6 +204,8 @@ namespace Npk
     {
         HwUserExitType type;
         size_t subtype;
+        uintptr_t faultAddr;
+        NpkStatus faultStatus;
     };
 
     enum class HwUserFeature
@@ -919,9 +923,15 @@ namespace Npk
      * if it is found to be a bad page fault does the user context exit and this
      * function return, otherwise it is handled transparently.
      *
-     * Other exit events include system calls and synchronous cpu exceptions,
-     * asynchronous exceptions and device interrupts are not related to the
-     * context so they do cause an exit from usermode.
+     * Other exit events include system calls and synchronous cpu exceptions.
+     * Unrelated system events like device interrupts do not cause exits.
+     *
+     * The topmost activation synchronizes its fields with the register image
+     * used to enter the user context on entry and exit, so that outside of the
+     * context the activation's fields can be used to access what portable code
+     * would want.
+     *
+     * Must be called at passive IPL, by the one thread bound to `context`.
      */
     HwUserExitInfo HwEnterUserContext(HwUserContext& context);
 
@@ -952,6 +962,16 @@ namespace Npk
     /* Returns a reference to the activations list for the specified context.
      */
     ActivationList& HwGetUserContextActivations(HwUserContext& context);
+
+    /* Any user context state currently live on the cpu is saved to its context
+     * struct and activations, to be restored from later. An entered activation
+     * is marked preempted and pushed onto the context's stack.
+     *
+     * Called by the scheduler dispatcher after this thread has finished running
+     * it's code but before it can run on another cpu, still in the thread's,
+     * context, while at DPC IPL.
+     */
+    void HwReleaseUserState();
 
     /* Returns an opaque value representing the current cpu as a wake target.
      * This is never acted upon, only used for error reporting and by

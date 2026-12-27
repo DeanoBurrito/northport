@@ -20,7 +20,7 @@ namespace Npk
 
     bool GetTrapIsUserContext(const TrapFrame* frame)
     {
-        return frame->iret.cs != 0x8;
+        return (frame->iret.cs & 3) != 0;
     }
 
     static TrapFrame identityFrame;

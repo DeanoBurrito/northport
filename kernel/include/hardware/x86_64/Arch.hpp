@@ -64,21 +64,6 @@ namespace Npk
     NPK_MAKE_HW_REG(fs, System, 4);
     NPK_MAKE_HW_REG(gs, System, 5);
 
-    struct UserFrame;
-
-    struct HwUserContext
-    {
-        uint64_t resumePc;
-        uint64_t resumeSp;
-        UserFrame* frame;
-
-        struct
-        {
-            bool logExit;
-            uint8_t logSyscallLevel;
-        } feats;
-    };
-
     void CommonCpuSetup();
 
     struct HwWakeTarget
@@ -92,6 +77,7 @@ namespace Npk
         return 12;
     }
 
+    struct UserActivationState;
     struct Tss;
 
     struct CoreLocalHeader
@@ -99,19 +85,25 @@ namespace Npk
         CpuId swId;
         uintptr_t selfAddr;
         ThreadContext* currThread;
-        void* userExitStack;
+        void* kernelResumeSp;
         void (*ExceptRecoveryPc)(void* stack);
         void* exceptRecoveryStack;
         IplWord ipl;
         HwExceptionFlags exceptFlags;
+        UserActivationState* enteredState;
+        uintptr_t userRspScratch;
+        UserActivationState* fpOwner;
         Tss* tss;
     };
-    SL_ASSERT_OFFSET(CoreLocalHeader, userExitStack, 24);
+    SL_ASSERT_OFFSET(CoreLocalHeader, kernelResumeSp, 24);
     SL_ASSERT_OFFSET(CoreLocalHeader, ExceptRecoveryPc, 32);
     SL_ASSERT_OFFSET(CoreLocalHeader, exceptRecoveryStack, 40);
     SL_ASSERT_OFFSET(CoreLocalHeader, ipl, 48);
     SL_ASSERT_OFFSET(CoreLocalHeader, exceptFlags, 56);
-    SL_ASSERT_OFFSET(CoreLocalHeader, tss, 64);
+    SL_ASSERT_OFFSET(CoreLocalHeader, enteredState, 64);
+    SL_ASSERT_OFFSET(CoreLocalHeader, userRspScratch, 72);
+    SL_ASSERT_OFFSET(CoreLocalHeader, fpOwner, 80);
+    SL_ASSERT_OFFSET(CoreLocalHeader, tss, 88);
 
     SL_ALWAYS_INLINE
     CpuId MyCoreId()

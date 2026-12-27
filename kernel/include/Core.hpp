@@ -637,6 +637,7 @@ namespace Npk
         WorkItemQueue workItems;
         Condition workItemsPending;
         TrapFrame* lastIntrFrame;
+        sl::Atomic<void*> extendedOwner;
         sl::Atomic<uint8_t> performanceCapacity;
         sl::Atomic<uint8_t> efficiencyClass;
     };
@@ -1110,6 +1111,7 @@ namespace Npk
         uintptr_t args[MaxActivationArgs];
         HwUserExitInfo exitInfo;
         void* hwPrivate;
+        bool resultIsError;
         bool linked;
     };
 

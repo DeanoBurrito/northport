@@ -18,7 +18,9 @@ namespace Npk
         HwExceptionFlags jacketFlags;
         void* jacketStack;
         void (*jacketPc)(void* stack);
-        uint64_t alignPad;
+        uint16_t ds;
+        uint16_t es;
+        uint32_t alignPad;
 
         uint64_t r15;
         uint64_t r14;
@@ -49,6 +51,8 @@ namespace Npk
     };
     SL_ASSERT_OFFSET(TrapFrame, jacketStack, 8);
     SL_ASSERT_OFFSET(TrapFrame, jacketPc, 16);
+    SL_ASSERT_OFFSET(TrapFrame, ds, 24);
+    SL_ASSERT_OFFSET(TrapFrame, es, 26);
     SL_ASSERT_OFFSET(TrapFrame, r15, 32);
 
     struct SwitchFrame
@@ -94,4 +98,9 @@ namespace Npk
     void HandleMachineCheckException(TrapFrame* frame);
 
     void InitLocalExtendedState();
+
+    void SetUserExceptionExit(TrapFrame* frame, uintptr_t faultAddr = 0,
+        NpkStatus faultStatus = NpkStatus::Success);
+    void SetUserRetryExit(TrapFrame* frame);
+    extern "C" void* UserInterruptReturn(TrapFrame* frame);
 }
