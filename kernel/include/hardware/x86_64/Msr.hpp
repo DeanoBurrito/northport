@@ -27,6 +27,7 @@ namespace Npk
         FsBase = 0xC0000100,
         GsBase = 0xC0000101,
         KernelGsBase = 0xC0000102,
+        TscAux = 0xC0000103,
         PvSystemTime = 0x4B564D01,
         PvWallClock = 0x4B564D00,
         McgCap = 0x179,

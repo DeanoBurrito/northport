@@ -92,8 +92,8 @@ namespace Npk
         HwExceptionFlags exceptFlags;
         UserActivationState* enteredState;
         uintptr_t userRspScratch;
-        UserActivationState* fpOwner;
         Tss* tss;
+        sl::Atomic<void*>* extendedOwner;
     };
     SL_ASSERT_OFFSET(CoreLocalHeader, kernelResumeSp, 24);
     SL_ASSERT_OFFSET(CoreLocalHeader, ExceptRecoveryPc, 32);
@@ -102,8 +102,8 @@ namespace Npk
     SL_ASSERT_OFFSET(CoreLocalHeader, exceptFlags, 56);
     SL_ASSERT_OFFSET(CoreLocalHeader, enteredState, 64);
     SL_ASSERT_OFFSET(CoreLocalHeader, userRspScratch, 72);
-    SL_ASSERT_OFFSET(CoreLocalHeader, fpOwner, 80);
-    SL_ASSERT_OFFSET(CoreLocalHeader, tss, 88);
+    SL_ASSERT_OFFSET(CoreLocalHeader, tss, 80);
+    SL_ASSERT_OFFSET(CoreLocalHeader, extendedOwner, 88);
 
     SL_ALWAYS_INLINE
     CpuId MyCoreId()

@@ -178,6 +178,10 @@ namespace Npk
             efer |= 1 << 11;
         WriteMsr(Msr::Efer, efer);
 
+        if (CpuHasFeature(CpuFeature::Rdtscp)
+            || CpuHasFeature(CpuFeature::Rdpid))
+            WriteMsr(Msr::TscAux, 0);
+
         Log("Control registers set: cr0=0x%tx, cr4=0x%tx, efer=0x%tx", 
                 LogLevel::Verbose, cr0, cr4, efer);
 

@@ -53,6 +53,8 @@ namespace Npk
         { .leaf {7, 0}, .index = 'b', .shift = 24, .name = "clwb" },
         { .leaf {1, 0}, .index = 'c', .shift = 17, .name = "pcid" },
         { .leaf {7, 0}, .index = 'b', .shift = 10, .name = "invpcid" },
+        { .leaf {0x8000'0001, 0}, .index = 'd', .shift = 27, .name = "rdtscp" },
+        { .leaf {7, 0}, .index = 'c', .shift = 22, .name = "rdpid" },
     };
 
     static_assert(sizeof(accessors) / sizeof(CpuFeatureAccessor) 

@@ -85,6 +85,25 @@ namespace Npk
     {
         RemoteStatus(MyCoreId())->lastIntrFrame = frame;
 
+        if ((frame->iret.cs & 3) != 0)
+        {
+            ExitNoEpochState(MySystemDomain().rcu, MyRelativeCoreId());
+
+            const bool validFromUser = UserExitVectors & (1u << frame->vector);
+            if (frame->vector < 0x20 && validFromUser)
+            {
+                //make sure user status bits dont leak into a kernel debugger
+                //trap.
+                if (frame->vector == 0x1)
+                    WRITE_DR(6, Dr6SafeAfterUser);
+
+                SetUserExceptionExit(frame);
+                RemoteStatus(MyCoreId())->lastIntrFrame = nullptr;
+
+                return;
+            }
+        }
+
         if (frame->vector == 0x1 || frame->vector == 0x3)
             return HandleDebugException(frame, frame->vector == 3);
 

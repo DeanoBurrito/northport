@@ -40,6 +40,8 @@ namespace Npk
         ClWb,
         Pcid,
         InvPcid,
+        Rdtscp,
+        Rdpid,
 
         Count
     };
