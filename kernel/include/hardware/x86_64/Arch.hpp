@@ -213,6 +213,23 @@ namespace Npk
         return flags & (1 << 9);
     }
 
+    //x86 doesnt need special handling for user access, a sumac window with
+    //normal memory ops are fine.
+    constexpr bool HwHasUserAccessOverride = false;
+
+    SL_ALWAYS_INLINE
+    uintptr_t HwMaskUserAddress(uintptr_t addr, uintptr_t top)
+    {
+        const uintptr_t refused = 0x8000'0000'0000'0000;
+
+        asm("cmp %[top], %[addr]; cmovae %[refused], %[addr]"
+            : [addr] "+r"(addr)
+            : [top] "r"(top), [refused] "r"(refused)
+            : "cc");
+
+        return addr;
+    }
+
     constexpr uint8_t DebugEventVector = 0xFB;
 
     SL_ALWAYS_INLINE

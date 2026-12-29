@@ -1083,13 +1083,19 @@ namespace Npk
         {
             NPK_ASSERT(isUserAddr || isKernelAddr);
 
-            if (isUserAddr)
+            if (!isUserAddr)
+                space = MySystemDomain().kernelSpace;
+            else
             {
-                Panic("Kernel attempted to %s user memory at %p",
-                    nullptr, write ? "write" : "read", addr);
+                space = GetCurrentThread()->exec.userSpace;
+                if (space == nullptr)
+                    result = NpkStatus::BadVaddr;
+                else
+                {
+                    NPK_ASSERT(space->map
+                        == GetCurrentThread()->exec.userMap);
+                }
             }
-
-            space = MySystemDomain().kernelSpace;
         }
 
         //allow hardware layer to intercept the fault, it may be mmu

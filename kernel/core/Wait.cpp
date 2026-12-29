@@ -403,6 +403,7 @@ namespace Npk
         auto result = satisfied ? NpkStatus::Success : NpkStatus::Timeout;
         while (!satisfied && timeout.ticks != 0)
         {
+            NPK_ASSERT(IsSumacOn());
             RaiseIpl(Ipl::Dpc);
 
             const auto armed = waiter.status.Load(sl::Acquire);

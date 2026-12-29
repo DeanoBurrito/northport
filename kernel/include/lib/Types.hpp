@@ -21,6 +21,31 @@
     typedef uint64_t Paddr;
     typedef size_t CpuId;
 
+    struct UserReadAddr
+    {
+        uintptr_t value;
+    };
+
+    struct UserWriteAddr
+    {
+        uintptr_t value;
+    };
+
+    struct UserRwAddr
+    {
+        uintptr_t value;
+
+        constexpr operator UserReadAddr() const
+        {
+            return UserReadAddr { value };
+        }
+
+        constexpr operator UserWriteAddr() const
+        {
+            return UserWriteAddr { value };
+        }
+    };
+
     #ifndef offsetof
         #define offsetof(s, m) __builtin_offsetof(s, m)
     #endif

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <private/Hardware.hpp>
+#include <Core.hpp>
 
 extern "C"
 {
@@ -20,7 +21,7 @@ namespace Npk
         void (*jacketPc)(void* stack);
         uint16_t ds;
         uint16_t es;
-        uint32_t alignPad;
+        ExecStatus savedStatus;
 
         uint64_t r15;
         uint64_t r14;

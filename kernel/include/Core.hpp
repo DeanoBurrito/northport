@@ -739,6 +739,18 @@ namespace Npk
         uint64_t idleCount;
     };
 
+    /* Per ExecContext status flags.
+     */
+    enum class ExecStatusFlag
+    {
+        /* If set indicates sumac is bypassed/off, and the thread is inside a
+         * user access window.
+         */
+        UserAccess = 0,
+    };
+
+    using ExecStatus = sl::Flags<ExecStatusFlag, uint32_t>;
+
     struct ThreadStats
     {
         sl::Atomic<uint64_t> version;
@@ -2273,4 +2285,151 @@ namespace Npk
     NpkStatus JacketedAtomicCompareExchange(HwExceptionFlags& flags,
         void* target, void* expected, const void* value, size_t width,
         sl::MemoryOrder order = sl::SeqCst);
+
+    /* Exchanges the sumac state for the current thread's execution context.
+     * Defaults to `on` which prevents kernel accesses to user memory, can be
+     * toggled off temporarily to provide access for CopyFromUser() style
+     * functions.
+     * Note that that fmaily of functions will managed this state internally,
+     * and callers can use them without managing the sumac window themselves.
+     * While inside of a sumac window threaded code is not allowed to block or
+     * wait on anything, but taking faults is ok.
+     * Returns the previous sumac state.
+     */
+    SL_ALWAYS_INLINE
+    bool SumacExchange(bool on)
+    {
+        auto& status = GetCurrentThread()->exec.status;
+        const bool prev = !status.Has(ExecStatusFlag::UserAccess);
+
+        if (on)
+        {
+            HwSumacExchange(true);
+            status.Clear(ExecStatusFlag::UserAccess);
+        }
+        else
+        {
+            status.Set(ExecStatusFlag::UserAccess);
+            HwSumacExchange(false);
+        }
+
+        return prev;
+    }
+
+    /* Ensures sumac is being enforced, marking the end of a user access region.
+     * Returns the previous state of sumac.
+     */
+    SL_ALWAYS_INLINE
+    bool SumacOn()
+    {
+        return SumacExchange(true);
+    }
+
+    /* Bypasses sumac, leaving it unenforced.
+     * Returns the previous sumac state.
+     */
+    SL_ALWAYS_INLINE
+    bool SumacOff()
+    {
+        return SumacExchange(false);
+    }
+
+    /* Returns whether sumac is currently enforced (on). Defaults to true if
+     * there is no current thread.
+     */
+    SL_ALWAYS_INLINE
+    bool IsSumacOn()
+    {
+        auto* thread = GetCurrentThread();
+        if (thread == nullptr)
+            return true;
+
+        const auto inUar = thread->exec.status.Has(ExecStatusFlag::UserAccess);
+
+        return !inUar;
+    }
+
+    /* Copies `length` bytes from `source` in the current thread's user space
+     * into the kernel buffer at `dest`. Must be called at passive IPL. The
+     * caller does not need to open a sumac window, this function manages its
+     * own.
+     *
+     * Faults on user memory are resolved by the vmm (demand paging,
+     * copy-on-write).
+     * On failure part of the range may already have been copied.
+     */
+    NpkStatus ReadUserMemory(void* dest, UserReadAddr source, size_t length);
+
+    /* Copies `length` bytes from the kernel buffer at `source` to `dest` in
+     * the current thread's user space. Must be called at passive IPL. The
+     * caller does not need to open a sumac window, this function manages its
+     * own.
+     *
+     * Faults on user memory are resolved by the vmm (demand paging,
+     * copy-on-write).
+     * On failure part of the range may already have been written.
+     */
+    NpkStatus WriteUserMemory(UserWriteAddr dest, const void* source,
+        size_t length);
+
+    /* Sets `length` bytes at `dest` in the current thread's user space to
+     * `value`. Must be called at passive IPL. The caller does not need to open
+     * a sumac window, this function manages its own.
+     *
+     * Faults on user memory are resolved by the vmm (demand paging,
+     * copy-on-write).
+     * On failure part of the range may already have been filled.
+     */
+    NpkStatus FillUserMemory(UserWriteAddr dest, uint8_t value, size_t length);
+
+    /* Atomically loads a word of `width` bytes from `target` in the current
+     * user context's address space, storing it in the kernel buffer at `out`.
+     * The `width` must be 1, 2, 4 or 8 (if the platform supports this), and
+     * `target` must be naturally aligned to `width`.
+     * The load has sequentially consistent semantics and the caller does not
+     * need to manage a sumac window, this function does that internally.
+     * Must be called at passive IPL, faults on user memory are handled
+     * transparently.
+     */
+    NpkStatus LoadUserWord(void* out, UserReadAddr target, size_t width);
+
+    /* Atomically stores a word of `width` bytes to `target` in the current
+     * user context's address space, loading it from the kernel buffer at
+     * `value`. The `width` must be 1, 2, 4 or 8 (if the platform supports
+     * this), and `target` must be naturally aligned to `width`.
+     * The store has sequentially consistent semantics and the caller does not
+     * need to manage a sumac window, this function does that internally.
+     * Must be called at passive IPL, faults on user memory are handled
+     * transparently.
+     */
+    NpkStatus StoreUserWord(UserWriteAddr target, const void* value,
+        size_t width);
+
+    /* Attempts an atomic exchange with sequential consistency semantics on
+     * `target` in the current user address space, and `value` pointing at a
+     * kernel buffer. Both must be aligned to `width`, which determines the size
+     * of the exchange (1, 2, 4 or optionally 8 bytes if supported).
+     * Must be called at passive IPL and manages its own sumac window, so the
+     * caller does not need to handle that.
+     *
+     * Faults on user memory are resolved transparently.
+     */
+    NpkStatus ExchangeUserWord(UserRwAddr target, void* value, size_t width);
+
+    /* Attempts a strong atomic compare-exchange with `target` in the current
+     * user address space, and `expected` + `value` being kernel buffers.
+     * All three targets must be aligned to `width` which determines the op
+     * size: it can be 1, 2 or 4 bytes, optionally 8 bytes if the system
+     * supports it.
+     * If the contents of `expected` and `target` differ the operation fails and
+     * `ValueMismatch` is returned, the actual value at the target is placed
+     * in `expected`.
+     * The operation has sequential consistency ordering for both failure and
+     * success cases.
+     *
+     * Must be called at passive IPL and manages its own sumac window,
+     * also transparently handles page faults on user memory.
+     */
+    NpkStatus CompareExchangeUserWord(UserRwAddr target, void* expected,
+        const void* value, size_t width);
 }

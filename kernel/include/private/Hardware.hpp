@@ -36,7 +36,9 @@ namespace Npk
      * why. A failure code will be passed to whoever needs to know about it
      * (an exception jacket, user context exit, kernel panic).
      *
-     * User faults are resolved against the active user map, if any.
+     * User faults are resolved against the active user map, if any. A user
+     * fault outside of a user access window (`ExecStatusFlag::UserAccess` being
+     * set) will not be reported as a page fault here.
      * Fetch faults are only reported if that is a useful distinction for the
      * MMU: if the mmu has no fetch permission, fetch faults dont happen because
      * readable implies executable.

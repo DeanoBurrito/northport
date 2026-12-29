@@ -81,7 +81,24 @@ namespace Npk
         }
     }
 
-    extern "C" void InterruptDispatch(TrapFrame* frame)
+    static bool IsSumacViolation(TrapFrame* frame)
+    {
+        if ((frame->ec & 0b100) != 0)
+            return false;
+
+        const uintptr_t addr = READ_CR(2);
+        const auto userRange = HwGetUserAddressRange();
+        if (addr < userRange.base || addr >= userRange.top)
+            return false;
+
+        const bool fetch = frame->ec & 0b10000;
+        const bool sumacBypassed = 
+            frame->savedStatus.Has(ExecStatusFlag::UserAccess);
+
+        return fetch || !sumacBypassed;
+    }
+
+    static void DispatchTrap(TrapFrame* frame)
     {
         RemoteStatus(MyCoreId())->lastIntrFrame = frame;
 
@@ -143,6 +160,19 @@ namespace Npk
                 Panic("Page fault at non-passive IPL, addr=0x%tx, ec=0x%tx", 
                     frame, READ_CR(2), frame->ec);
             }
+            else if (IsSumacViolation(frame))
+            {
+                if (frame->jacketFlags.Has(HwExceptionFlag::BadPageFault))
+                {
+                    SetFrameForJacket(frame, HwExceptionFlag::BadPageFault,
+                        NpkStatus::PermissionDenied);
+                }
+                else
+                {
+                    Panic("Kernel user memory access outside of sumac window:"
+                        " addr=0x%tx, ec=0x%tx", frame, READ_CR(2), frame->ec);
+                }
+            }
             else
             {
                 const bool write = frame->ec & 0b10;
@@ -195,5 +225,24 @@ namespace Npk
         if (!suppressEoi)
             SignalEoi();
         LowerIpl(prevIpl);
+    }
+
+    extern "C" void InterruptDispatch(TrapFrame* frame)
+    {
+        //backup the current thread's exec status word, then reset it for the
+        //duration of the handler.
+        auto* thread = GetCurrentThread();
+
+        frame->savedStatus.Reset();
+        if (thread != nullptr)
+        {
+            frame->savedStatus = thread->exec.status;
+            thread->exec.status.Reset();
+        }
+
+        DispatchTrap(frame);
+
+        if (thread != nullptr)
+            thread->exec.status = frame->savedStatus;
     }
 }

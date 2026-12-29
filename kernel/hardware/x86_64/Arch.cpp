@@ -44,6 +44,23 @@ namespace Npk
     };
 
     CPU_LOCAL(CpuDescriptors, cpuDescriptors);
+    CPU_LOCAL(bool, sumacPresent);
+
+    bool HwSumacExchange(bool on)
+    {
+        if (!*sumacPresent)
+            return on;
+
+        uint64_t flags;
+        asm volatile("pushf; pop %0" : "=r"(flags) :: "memory");
+
+        if (on)
+            asm volatile("clac" ::: "memory");
+        else
+            asm volatile("stac" ::: "memory");
+
+        return (flags & (1 << 18)) == 0;
+    }
 
     struct SL_PACKED(DescriptorTableRegister
     {
@@ -185,7 +202,8 @@ namespace Npk
         Log("Control registers set: cr0=0x%tx, cr4=0x%tx, efer=0x%tx", 
                 LogLevel::Verbose, cr0, cr4, efer);
 
-        if (CpuHasFeature(CpuFeature::Smap))
+        sumacPresent = CpuHasFeature(CpuFeature::Smap);
+        if (*sumacPresent)
             asm("clac" ::: "memory");
 
         if (CpuHasFeature(CpuFeature::SysCall))

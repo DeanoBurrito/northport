@@ -956,6 +956,7 @@ namespace Npk
      * resources previously allocated by a call to that function. These
      * functions are always called in matched pairs, there is only one destroy
      * call for one create call.
+     * Must be called at passive IPL.
      */
     NpkStatus HwDestroyUserActivation(void* privateData);
 
@@ -969,7 +970,8 @@ namespace Npk
      *
      * Called by the scheduler dispatcher after this thread has finished running
      * it's code but before it can run on another cpu, still in the thread's,
-     * context, while at DPC IPL.
+     * context, while at DPC IPL. Also called before running firmware code,
+     * which may touch state owned by the the user context.
      */
     void HwReleaseUserState();
 
@@ -1048,6 +1050,84 @@ namespace Npk
     {
         return IntrsExchange(true);
     }
+
+    /* Like IntrsExchange() but for SUMAC (supervisor-user memory access
+     * control). On by default and prevents kernel accesses to user context
+     * memory. Can be bypassed (set to `off`) to temporarily allow kenrel code
+     * to read and write user memory.
+     * This is only intended for use by `SumacExchange()` in the core subsystem,
+     * to use this functionality properly that family of functions should be
+     * used not the hardware-layer ones, as there is additional software state
+     * to manage with SUMAC.
+     *
+     * Returns the previous state. On hardware without this feature it returns
+     * `on`.
+     */
+    bool HwSumacExchange(bool on);
+
+    /* If `HwHasUserAccessOverride` is clear this function is never called.
+     * If set, this function should read `length` bytes from `source` in user
+     * memory, to a kernel buffer at `dest` that is at least `length` bytes.
+     *
+     * All user buffers are already checked against the defined user address
+     * range and are known-valid. These calls are called at passive IPL, and may
+     * be fault tolerant. This function should behave as if it has sequential
+     * consistency semantics, and all buffers must be naturally aligned.
+     */
+    NpkStatus HwReadUserMemory(void* dest, UserReadAddr source,
+        size_t length);
+
+    /* Like `HwReadUserMemory()`, except it writes data from a kernel buffer at
+     * `source` to the user address `dest` in the current user context.
+     */
+    NpkStatus HwWriteUserMemory(UserWriteAddr dest, const void* source,
+        size_t length);
+
+    /* Same conditions as `HwReadUserMemory()` but performs a `MemSet()` on the
+     * current user context, filling `dest` to `dest + length` bytes with
+     * `value`.
+     */
+    NpkStatus HwFillUserMemory(UserWriteAddr dest, uint8_t value,
+        size_t length);
+
+    /* Same conditions as `HwReadUserMemory()` but performs an atomic load of
+     * `target` from the current user context address space, placing the result
+     * into `out`. The `width` argument must be 1, 2, 4 or optionally 8 if
+     * the target supports it.
+     */
+    NpkStatus HwLoadUserWord(void* out, UserReadAddr target, size_t width);
+
+    /* Like `HwLoadUserWord()` but performs an atomic store to `target` from
+     * `value`, sized as `width` bytes. The `width` must be 1, 2, 4 or
+     * optionally 8 if supported by the target.
+     */
+    NpkStatus HwStoreUserWord(UserWriteAddr target, const void* value,
+        size_t width);
+
+    /* Same conditions as `HwReadUserMemory()` but performs an atomic exchange
+     * operation between a user buffer at `target` and the kernel buffer at
+     * `value`. The `width` argument must be 1, 2, 4 or 8 (optionally) if the
+     * target supports it.
+     */
+    NpkStatus HwExchangeUserWord(UserRwAddr target, void* value,
+        size_t width);
+
+    /* Like `HwExchangeUserWord()` but performs a compare-exchange. On a
+     * mismatch (returns `ValueMismatch`) `*expected` contains what was found
+     * in `target`. If successful the previous value of `target` is stored in
+     * `*value`.
+     */
+    NpkStatus HwCompareExchangeUserWord(UserRwAddr target, void* expected,
+        const void* value, size_t width);
+
+    /* Returns `addr` if it is below `top` and otherwise an invalid user address
+     * that should fault immediately (non-canonical is fine for this).
+     * This function is implemently branchlessly to avoid a speculative mis-
+     * predict of a user address range check fetching data it should not have
+     * access to.
+     */
+    SL_ALWAYS_INLINE
+    uintptr_t HwMaskUserAddress(uintptr_t addr, uintptr_t top);
 
     /* Returns the system page size, as a power of 2.
      */

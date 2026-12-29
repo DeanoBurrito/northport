@@ -65,6 +65,7 @@ namespace Npk
     void Private::LowerIplSlowPath(Ipl target)
     {
         NPK_ASSERT(target < CurrentIpl());
+        NPK_ASSERT(IsSumacOn());
 
         while (true)
         {
