@@ -40,6 +40,11 @@ namespace sl
             return value.Load(Acquire);
         }
 
+        uint64_t LoadLocklessSeqCst() const
+        {
+            return value.Load(SeqCst);
+        }
+
         void StoreLocked(uint64_t to)
         {
             value.Store(to, Release);
@@ -80,6 +85,14 @@ namespace sl
         uint64_t LoadLockless() const
         {
             const uint32_t lo = low.Load(Acquire);
+            const uint32_t hi = high.Load(Relaxed);
+
+            return Join(lo, hi);
+        }
+
+        uint64_t LoadLocklessSeqCst() const
+        {
+            const uint32_t lo = low.Load(SeqCst);
             const uint32_t hi = high.Load(Relaxed);
 
             return Join(lo, hi);
