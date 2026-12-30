@@ -125,7 +125,10 @@ namespace Npk
             lretq
         1:
             ltr %w1
-            )" :: "r"(&gdtr), "r"(TssSelector) : "rax", "memory");
+            )" 
+            :
+            : "r"(&gdtr), "r"(TssSelector)
+            : "rax", "memory");
     }
 
     void CommonCpuSetup()
@@ -242,14 +245,16 @@ namespace Npk
     void HwPrimeThread(HwThreadContext** store, uintptr_t stub, uintptr_t entry,
         uintptr_t arg, uintptr_t stack)
     {
+        constexpr size_t StackAlignment = 16;
+        constexpr size_t NullLength = 24;
+
         SwitchFrame frame {};
         sl::MemSet(&frame, 0, sizeof(frame));
         frame.flags = 0x202;
         frame.rdi = reinterpret_cast<uint64_t>(arg);
         frame.rsi = reinterpret_cast<uint64_t>(entry);
 
-        constexpr size_t NullLength = 16;
-
+        stack = sl::AlignDown(stack, StackAlignment);
         sl::MemSet(reinterpret_cast<void*>(stack - NullLength), 0, NullLength);
         stack -= NullLength;
         sl::MemCopy(reinterpret_cast<void*>(stack - sizeof(stub)), 
